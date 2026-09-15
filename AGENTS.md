@@ -469,6 +469,19 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   `xff_entry_count`. That lint fires on 1.93.0 and the 1.98.0 shim would have
   passed it straight to CI.
 - RustSec and GitHub's advisory database are not identical. Check both before tagging a public release; a passing `cargo audit` alone can miss GitHub-reviewed Rust advisories.
+
+- **Application tests do not clear dependency advisories.** The transitive
+  `rustls` 0.23.43 pin carried RUSTSEC-2026-0285 (TLS 1.3 handshake messages
+  accepted across encryption-level boundaries) despite passing application
+  tests. Repair: `cargo +1.93.0 update -p rustls --precise 0.23.45`, then fresh
+  RustSec/OSV audits and the full locked suite. This repairs the dependency;
+  the application tests do not reproduce the upstream TLS exploit.
+  Inspect the entire lock diff: this update also re-resolved `tempfile`'s
+  unrelated `getrandom` edge; retaining the original edge passes `--locked`.
+  CI runs `cargo deny check bans licenses sources`, not its advisory checks;
+  bare `cargo audit` permits the existing chacha20 yanked warning. Report
+  that warning explicitly, without treating it as a new waiver or suppressing
+  vulnerabilities. Runtime image scanning remains a separate release gate.
 - Docker Buildx and raw `buildctl` use different attestation flags. Buildx accepts `--attest`; `buildctl build` requires frontend options such as `--opt attest:sbom=` and `--opt attest:provenance=mode=max`.
 - Native OAuth clients can select an ephemeral loopback listener port even when given a preferred port. Match allowlisted loopback HTTP callbacks on the exact host, path, and query while permitting only the port to vary; keep HTTPS and private-use callbacks exact.
 - A hand-written loopback host check compares parsed hosts, not the text the client sent. The WHATWG URL parser canonicalizes `127.1` and `0177.0.0.1` to `127.0.0.1` and normalizes `/x/../cb` to `/cb`, so those match a `127.0.0.1` entry; `[::ffff:127.0.0.1]` and `/%63b` do not normalize and are rejected. Enumerate loopback hosts against `Url::host_str()` output, and assert the accepted and rejected spellings rather than reasoning about them.
