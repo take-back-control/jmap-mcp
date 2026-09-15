@@ -17,12 +17,14 @@ per-user database or persistent volume.
 
 ## Features
 
-The server exposes 47 tools with MCP read-only, destructive, and idempotency
+The server exposes 48 tools with MCP read-only, destructive, and idempotency
 annotations:
 
 - **Identity:** `whoami`, `get_identities`, `create_identity`
 - **Read:** mailbox listing and metadata, recent mail and activity, search,
   message and thread reading, unread summaries, headers, and attachments
+- **Enumerate:** `query_email_ids`, bounded id-only paging over one mailbox
+  ([below](#enumerating-a-mailbox-with-query_email_ids))
 - **State:** read/unread, flags, keywords, move, and copy
 - **Compose:** send, reply, forward, save/update drafts, and attachments
 - **Delete:** trash, permanent deletion, empty trash, and empty spam
@@ -35,6 +37,125 @@ Sender-controlled bodies, subjects, snippets, addresses, structured headers,
 and attachment filenames are treated as untrusted. Returned bodies are wrapped
 in `<email:message trust="external">` delimiters, prompt-injection markers are
 escaped, and suspicious content is flagged.
+
+## Enumerating a mailbox with `query_email_ids`
+
+`query_email_ids` walks one mailbox and returns **only** JMAP Email ids plus
+the metadata needed to ask for the next page. It issues a single `Email/query`
+and never `Email/get`, so no body, subject, address or header passes through
+it, and it writes nothing (`readOnlyHint: true`, `destructiveHint: false`).
+Use it to size or enumerate a mailbox; use `list_recent_emails` or `read_email`
+when you want content.
+
+### Arguments
+
+| argument | required | meaning |
+| --- | --- | --- |
+| `mailbox_id` | yes | the mailbox to enumerate, as an opaque JMAP Mailbox id |
+| `received_after` | no | `UTCDate`; matches mail received **at or after** this instant |
+| `received_before` | no | `UTCDate`; matches mail received **strictly before** this instant |
+| `position` | no | zero-based index of the first id (default `0`) |
+| `limit` | no | page size, `1`–`100` (default `50`) |
+| `expected_query_state` | no | drift check; requires `expected_query_fingerprint` |
+| `expected_query_fingerprint` | no | drift check; requires `expected_query_state` |
+
+The schema is closed: any other argument is refused rather than ignored. There
+is no raw JMAP filter or sort passthrough — the sort is always `receivedAt`
+ascending, because position-based paging is only coherent while every page asks
+the same question.
+
+Dates are RFC 8620 §1.4 `UTCDate`: `2026-01-31T09:30:00Z`, uppercase `T`,
+literal `Z`, optional fractional second of 1–9 digits. An all-zero fraction
+(`.000Z`), a numeric offset, a naive local time and a leap second are each
+refused with a reason. The value you send is forwarded to the backend verbatim.
+
+### Result
+
+| field | meaning |
+| --- | --- |
+| `ids` | this page's ids, in the server's order |
+| `position` | the index the page actually starts at |
+| `total` | total matching mail, or `null` if the backend declined to count |
+| `has_more` | whether another page may follow |
+| `next_position` | the `position` for the next call, or `null` when terminal |
+| `query_state` | the backend's `queryState` for this query |
+| `query_fingerprint` | identifies the account, filter and sort this state belongs to |
+
+**Continue from `next_position`, never from `position + limit`.** A JMAP server
+may enforce a smaller limit than you asked for (RFC 8620 §5.5), and the
+difference between those two numbers is a silently skipped id.
+
+When `total` is `null`, a short page is *not* the end: keep going until a page
+comes back empty. With a `total`, the walk ends on the last full page without
+spending an extra round-trip.
+
+### The drift checkpoint
+
+If both checkpoint fields are omitted, pagination is best-effort: it cannot
+certify complete, exactly-once coverage while the mailbox changes. For checked
+continuation, repeat the same mailbox and date arguments on every page and
+carry both returned checkpoint fields forward; page size may change.
+
+A mailbox can change under an enumeration. Pass the previous page's
+`query_state` **and** `query_fingerprint` back on the next call and the tool
+refuses to continue if the ordered set has moved, rather than splicing pages
+from two different orderings into a result that looks complete:
+
+```jsonc
+// page 2, checked against page 1
+{ "mailbox_id": "mb-1", "position": 50, "limit": 50,
+  "expected_query_state": "<page 1's query_state>",
+  "expected_query_fingerprint": "<page 1's query_fingerprint>" }
+```
+
+The two are inseparable, and sending one without the other is refused. A
+`queryState` is only meaningful against the same account, filter and sort
+(RFC 8620 §5.5), so a state compared without the fingerprint that identifies
+*which* query it came from can match by coincidence and report a coverage
+guarantee it never made. The fingerprint is a sha256 of the account id, the
+canonical filter and the fixed sort; it carries no credential or session
+material and is safe to store and log.
+
+Both failures answer with JSON-RPC code `-32026` and **no ids at all**:
+
+- `query_fingerprint_mismatch` — the checkpoint belongs to a different account,
+  mailbox, date window or sort. Refused before the query is issued.
+- `query_state_changed` — the same query, but the mailbox's ordering moved.
+  The message names both states.
+
+Either way the walk must restart from `position: 0`; nothing partial is
+returned, and the tool never claims exact coverage across a drift.
+
+A malformed backend response — a missing `queryState`, `position` or `ids`, a
+page longer than the limit in force, duplicate or empty ids, a `total` behind
+the window, or an empty page while `total` says results remain — is refused
+with `upstream_response_invalid` rather than answered with a page. Each of
+those shapes has a lenient reading that looks exactly like the end of a
+mailbox, which is the one thing an enumerator must never be told by mistake.
+
+### When an empty page is allowed to mean "finished"
+
+`ids: []` is the only thing that ends an enumeration, so the tool is strict
+about which empty pages it will accept as one. An empty page ends the walk when
+it answers the position that was **requested**, and in exactly one other case:
+the request was at or past a known `total` and the server clamped to the end of
+the result set. Everything else is refused:
+
+- an empty page at a position nobody asked for, with no `total` — there is
+  nothing that could make the shift consistent;
+- an empty page at a shifted position while `total` says results exist at the
+  position that *was* requested;
+- an empty page under a server-reported enforced `limit` of `0`, which is empty
+  because of the cap rather than because of the mailbox.
+
+A reported enforced limit *above* the requested one is fine: RFC 8620 §5.5 has
+the server report the maximum it enforces, and the requested limit still bounds
+the page.
+
+Every page of a walk asks an identical `Email/query` apart from `position`:
+the same `accountId` and filter, `sort` fixed to `receivedAt` ascending,
+`collapseThreads: false` (sent explicitly — `true` would return one Email per
+Thread, a different ordered set), and `calculateTotal: true`.
 
 ## Requirements
 

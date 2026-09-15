@@ -6,6 +6,18 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 
 ## Known Pitfalls
 
+- Pagination's unknown-total terminal page assumes the backend echoes the
+  requested position. Other empty-page positions fail closed unless they are
+  an exact clamp to a known total for a request already at/past that total.
+  This synthetic test assumption still requires owner-authorized Stalwart
+  acceptance; no live personal mailbox was read during source verification.
+- Schema bounds must match runtime bounds: `Option<u32>` alone advertises
+  `minimum: 0`, although a zero page limit cannot advance. The new tool uses
+  explicit schema bounds 1..=100, verified through actual `tools/list`.
+- To test continuation overflow, omit the fixture's total and assert the
+  overflow-specific error. An inconsistent small total rejects the same reply
+  earlier and can make an unexercised overflow guard look covered.
+
 - **Never `String::truncate(n)` at a byte offset on untrusted or multibyte
   text.** `String::truncate` asserts `n` is a UTF-8 char boundary and panics
   otherwise. Release builds set `panic = "abort"` (Cargo.toml), so such a panic
@@ -462,6 +474,98 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 - A hand-written loopback host check compares parsed hosts, not the text the client sent. The WHATWG URL parser canonicalizes `127.1` and `0177.0.0.1` to `127.0.0.1` and normalizes `/x/../cb` to `/cb`, so those match a `127.0.0.1` entry; `[::ffff:127.0.0.1]` and `/%63b` do not normalize and are rejected. Enumerate loopback hosts against `Url::host_str()` output, and assert the accepted and rejected spellings rather than reasoning about them.
 - Relaxing the redirect port must key off the allowlist *entry's* scheme, not only the request's. Checking only the request lets an allowlisted `https://localhost:8443/cb` be satisfied by `http://localhost:*/cb`, putting the authorization code on the wire in cleartext.
 - A defence-in-depth guard that no mutation can turn red is not dead code, but nothing will tell you it broke. Say so in a comment where it lives, or a later reader deletes it as redundant.
+
+- **Every way a paginated walk goes wrong here produces the same output: a
+  short answer that looks finished.** Found across `query_email_ids`
+  (2026-09-15), where each of these was written, tested and green before the
+  next one was noticed. They are one failure mode with five causes, and the
+  reason to list them together is that the *symptom never varies*: ids come
+  back, the walk stops, and nothing anywhere says it stopped early.
+
+  - **`position + limit` is not the next position.** RFC 8620 §5.5 lets the
+    server enforce a smaller `limit` and report the one it used. Continue from
+    the position it reported plus the ids it actually returned. A backend
+    enforcing 20 against a requested 50 exposes this gap; the regression test
+    rejects a mutation that advances by the requested page size.
+  - **A short page is only the end when you have a `total`.** `calculateTotal`
+    is a request the server may ignore, and then the sole proof of the end is
+    an empty page. "No total means no more" returned exactly half of a
+    100-message mailbox, green against every other test in the suite.
+  - **A backend response missing a mandatory field must fail, not default.**
+    `queryState` absent returned a *successful* page carrying
+    `"query_state": ""` — a checkpoint token a caller stores and passes back.
+    `ids` absent reads as an empty page, which is the end of the walk. Require
+    `accountId`, `queryState`, `position` and `ids`; check the count against
+    both limits, the position against the one asked for, and `total` against
+    the window handed out.
+  - **A `queryState` compared without knowing which query it came from can
+    match by coincidence**, and then the tool reports a coverage guarantee
+    nobody made. Bind the state to a fingerprint of account + filter + sort and
+    refuse unless both are present. The test that matters is two *different*
+    mailboxes on one server, where the bare state strings are equal.
+  - **A `UTCDate` compares lexically only until somebody sends a fraction.**
+    `…00:00:00Z` sorts *after* `…00:00:00.5Z` as text and comes before it in
+    time, so a string compare refuses ordinary windows and accepts backwards
+    ones. A backwards window is not an error at the backend: it comes back
+    empty, indistinguishable from a window with no mail in it. Parse to
+    `(y, m, d, h, min, s, nanos)` and compare that; send the caller's own
+    spelling on to JMAP rather than a normalisation of it.
+
+  The regressions drive real `tools/call` requests. Whole-enumeration checks
+  compare every expected id, once and in order, to catch silent truncation;
+  focused rejection tests also check that malformed pages and stale
+  checkpoints never reach the caller as successful partial answers.
+
+- **Validate a paginated reply against the window you *asked* for, never
+  against the window it reports.** The reported position is the half of the
+  exchange under test; anchoring a check on it lets the reply certify itself.
+  Three replies got through `query_email_ids`'s response validation this way
+  and were caught in review (2026-09-15), each answering a request for
+  `position: 0` of a hundred-message mailbox with
+  `isError: false, ids: [], has_more: false, next_position: null`:
+
+      request position 0, limit 50 -> reply position 100, total 100, ids []
+      request position 0, limit 50 -> reply position 100, no total,  ids []
+      request position 0, limit 50 -> reply position 0,   no total,  ids [], limit 0
+
+  The validation that missed them was **written for this exact class** and
+  still had a hole in each of three places, all the same mistake:
+
+  - the position-agreement check was conditioned on `!ids.is_empty()`, to
+    allow a clamp past the end. That exempts precisely the case where being
+    wrong is unrecoverable: a mismatched position *with* ids is a gap a caller
+    may notice, and a mismatched position with **no** ids is the end of the
+    walk. An empty page is the one reply that means "stop".
+  - the no-progress check compared `reported_position < total`, and
+    `position: 100, total: 100` passes that while having skipped all hundred.
+    It must be `requested_position < total`.
+  - an enforced `limit: 0` passed `returned > enforced` (0 > 0 is false). A
+    zero cap makes an empty page mean nothing at all, in the shape of a
+    finished walk.
+
+  The rule that closes all three: **an empty page may only end an enumeration
+  when it answers the window that was requested** — or is a clamp at the end
+  of a *known* total, for a request at or past that total. With no `total`,
+  a shifted empty reply can never be read as an end. Keep positive controls
+  beside it (the legitimate clamp, the same-position empty page) or the fix
+  turns into a tool that cannot finish a mailbox.
+
+- **A mock that pre-sorts its fixture grades a sort argument it never reads.**
+  `QueryBackend` held its synthetic mail in `receivedAt` order and sliced it,
+  so it answered identically whether the handler sent `sort`, sent a different
+  one, or sent none. The equal-date tie-order test — whose whole purpose is to
+  rule out a locally invented ordering — passed against a handler sending no
+  sort at all, and **no mutation redded it**. Found in review 2026-09-15.
+
+  A fixture that already satisfies the property under test cannot test it. The
+  repair is both halves, because they fail differently: the mock now answers
+  `unsupportedSort` / `invalidArguments` for anything it does not implement
+  (RFC 8620 §5.5 provides those errors for exactly this), **and** a test
+  asserts the captured request object whole against a literal — accountId,
+  filter, sort, `collapseThreads`, per-page position and limit,
+  `calculateTotal` — so a field that stops being sent is as visible as one
+  whose value changed. Mutation-checked: dropping the sort now reds 27 tests
+  where it previously redded none.
 
 ## Where fleet facts live
 

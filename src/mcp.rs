@@ -42,6 +42,7 @@ mod delete;
 mod flags;
 mod mailbox_mgmt;
 mod profile;
+mod query_ids;
 mod reads;
 mod spam;
 
@@ -102,7 +103,8 @@ impl JmapMcpService {
                 + Self::attachments_router()
                 + Self::mailbox_mgmt_router()
                 + Self::spam_router()
-                + Self::profile_router(),
+                + Self::profile_router()
+                + Self::query_ids_router(),
         }
     }
 

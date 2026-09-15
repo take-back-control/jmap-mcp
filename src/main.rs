@@ -19,6 +19,10 @@ mod metrics;
 mod oauth_metadata;
 mod oauth_proxy;
 mod oauth_redirect;
+/// Handler-level tests for `query_email_ids`, in their own file: there are
+/// enough of them to bury the transport tests `mod tests` exists for.
+#[cfg(test)]
+mod query_ids_tests;
 mod rate_limit;
 mod session;
 mod telemetry;
@@ -565,7 +569,10 @@ mod tests {
         server
     }
 
-    fn harness_config(stalwart_uri: &str) -> Config {
+    // `pub` rather than `pub(crate)`: the module itself is private and
+    // `#[cfg(test)]`, so this reaches no further than the crate either way,
+    // and clippy::redundant_pub_crate objects to the narrower spelling.
+    pub fn harness_config(stalwart_uri: &str) -> Config {
         let mut cfg = Config::new(
             "https://jmap-mcp.example.test",
             "https://login.example.test/oidc",
@@ -625,7 +632,28 @@ mod tests {
     /// two routers. `Router` being `Clone` is what makes the wrong version look
     /// correct, because rebuilding is what a careful person does to avoid
     /// shared state.
-    async fn call_tool(cfg: Config, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    pub async fn call_tool(cfg: Config, tool: &str, args: serde_json::Value) -> serde_json::Value {
+        rpc_after_initialize(
+            cfg,
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }),
+        )
+        .await
+    }
+
+    /// `initialize`, then `tools/list`, returning the JSON-RPC response.
+    pub async fn list_tools(cfg: Config) -> serde_json::Value {
+        rpc_after_initialize(
+            cfg,
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await
+    }
+
+    /// The shared half: open a session and send one request on it.
+    async fn rpc_after_initialize(cfg: Config, request: serde_json::Value) -> serde_json::Value {
         let basic = format!(
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode("lucy@lindner.earth:app-password")
@@ -649,14 +677,9 @@ mod tests {
             .expect("initialize returns a session id")
             .to_owned();
 
-        let body = serde_json::json!({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": tool, "arguments": args }
-        })
-        .to_string();
         let resp = app
             .clone()
-            .oneshot(mcp_request(&basic, Some(&sid), body))
+            .oneshot(mcp_request(&basic, Some(&sid), request.to_string()))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "tools/call transport");

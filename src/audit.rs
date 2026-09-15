@@ -60,6 +60,14 @@ pub const AUTH_EXPIRED_CODE: i32 = -32028;
 /// while Logto minted `aud` = the resource URL — every JMAP call answered
 /// `JWT validation failed: InvalidAudience` against a perfectly live bearer.
 pub const UPSTREAM_AUTH_REJECTED_CODE: i32 = -32027;
+/// JSON-RPC application code: a paging checkpoint no longer describes the
+/// query being continued — the mailbox's ordered set moved, or the checkpoint
+/// came from a different account/filter/sort altogether.
+///
+/// Distinct from `invalid_params` on purpose. The arguments were well formed
+/// and the backend answered; what changed is the data. The caller's move is to
+/// restart the enumeration, not to fix the call and retry it.
+pub const QUERY_CHECKPOINT_STALE_CODE: i32 = -32026;
 
 #[must_use]
 pub const fn error_class(err: &ErrorData) -> &'static str {
@@ -72,6 +80,7 @@ pub const fn error_class(err: &ErrorData) -> &'static str {
         RATE_LIMITED_CODE => "rate_limited",
         AUTH_EXPIRED_CODE => "auth_expired",
         UPSTREAM_AUTH_REJECTED_CODE => "upstream_auth_rejected",
+        QUERY_CHECKPOINT_STALE_CODE => "query_checkpoint_stale",
         _ => "other",
     }
 }
