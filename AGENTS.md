@@ -594,10 +594,39 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   (`forbidden`, `accountNotFound`, unsupported method/capability). Any other
   failure stops the send. A fallback is never `From:` the principal: it is
   `From:` the caller with `Reply-To:` the principal, stated in the result.
-  Unverified as of 2026-10-05: how Stalwart populates `accounts` and
-  `myRights` for a sharee, and whether it accepts a submission `From:` the
-  sharing principal with `Sender:` the sharee. The tests use a synthetic
-  backend; no live mailbox was read or written.
+  The tests use a synthetic backend; no live mailbox was read or written.
+
+- **On Stalwart, an ACL share never yields the owner's identity, so the
+  `sender` path is unreachable for the delegate setup it was written for.**
+  Read from Stalwart source at `6cf6f3c6` (2026-10-04), not measured live:
+  `Identity/get`, `Identity/set` and `EmailSubmission/set` call
+  `assert_is_member` (`crates/jmap/src/api/request.rs`), which admits only
+  the login's own account, a group in `member_of`, or the `Impersonate`
+  permission (`crates/common/src/auth/access_token.rs`, `is_member`). A
+  mailbox ACL lands in `access_to`, which that check ignores, so the call is a
+  `forbidden` method error and `send_email` takes the `Reply-To` fallback.
+  **The session still advertises submission and `isReadOnly: false` on the
+  shared account** (`crates/jmap/src/api/session.rs` builds secondary
+  accounts from the caller's *own* permissions), so the session is not
+  evidence of a grant; only the method call is.
+
+  Delegate spec §2b asks for `From:` owner, `Sender:` delegate, with draft,
+  submission and Sent in the **delegate's own** account. In one account that
+  means the delegate's own identity carrying another person's `From:`.
+  RFC 8621 §7.5 permits that envelope (`mailFrom` comes from `Sender:`) and
+  lets a server refuse it with `forbiddenFrom`; Stalwart's
+  `EmailSubmission/set` checks only envelope `mailFrom` against the identity
+  (`crates/jmap/src/submission/set.rs`) and never reads the `From:` header,
+  and `Identity/set` refuses an `email` the account does not own. So
+  Stalwart's JMAP layer would accept it (its SMTP stage was grepped for a
+  `From:`-header check and none was found, which is weaker than a
+  measurement), and the only thing standing between the
+  delegate and an arbitrary `From:` would be this server's own gate on an
+  `Identity/get` that, per the above, cannot pass. **Not implemented on
+  purpose**: an unenforced `From:` is a spoofing path, and the gate that would
+  justify it does not exist for an ACL sharee. The `sender` path that does
+  exist (membership or `Impersonate`) files in the owner's account, which the
+  result now says. Choosing between those is the owner's decision.
 
 ## Where fleet facts live
 

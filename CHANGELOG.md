@@ -29,6 +29,13 @@ All notable changes are recorded here. The project uses semantic version tags.
 
 ### Changed
 
+- `send_email`'s `on_behalf` notice and descriptions now state where the
+  draft and sent copy are stored: in the shared account for `sender`, in the
+  caller's own Drafts and Sent for `reply_to`. Tests pin `accountId`, Drafts
+  and Sent placement for both paths, and model Stalwart's rule that
+  `Identity/get` and `EmailSubmission/set` are refused for an account shared
+  by ACL alone. Delegate spec §2b (`From:` the owner, `Sender:` the delegate,
+  stored in the delegate's own mailbox) is **not** implemented: see AGENTS.md.
 - `in_reply_to` is now validated and sent without angle brackets; a value
   carrying whitespace, control characters or stray brackets is refused.
 

@@ -10,10 +10,16 @@
 //!
 //! The backend is synthetic. Its session shape follows RFC 8620 §2
 //! (`accounts` with `isPersonal`, `isReadOnly`, `accountCapabilities`) and
-//! its mailbox rights RFC 8621 §2 (`myRights`). Nothing here establishes how
-//! Stalwart itself populates those fields for a shared account, or whether
-//! it accepts a submission whose `From` belongs to another principal: that
-//! needs owner-authorised acceptance against the live server.
+//! its mailbox rights RFC 8621 §2 (`myRights`). With `shared_is_member:
+//! false` it also models one rule read from Stalwart's source (commit
+//! `6cf6f3c6`, `crates/jmap/src/api/request.rs`): `Identity/get` and
+//! `EmailSubmission/set` call `assert_is_member`, which admits only the
+//! login's own account, a group it is `member_of`, or the `Impersonate`
+//! permission, so a mailbox shared by ACL alone answers `forbidden` there
+//! while its session entry still advertises submission and `isReadOnly:
+//! false` (`crates/jmap/src/api/session.rs`). That is source reading, not a
+//! live measurement: owner-authorised acceptance against the server is
+//! still required.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use serde_json::{Value, json};
@@ -34,6 +40,10 @@ struct DelegateBackend {
     /// `Ok(identities)` or `Err(jmap error type)` for `Identity/get` on the
     /// shared account.
     shared_identities: Result<Vec<Value>, &'static str>,
+    /// Whether Lucy is a member of Julian's account in Stalwart's sense
+    /// (own account, group `member_of`, or `Impersonate`). `false` is the ACL
+    /// share: `Identity/get` and `EmailSubmission/set` there are `forbidden`.
+    shared_is_member: bool,
 }
 
 impl DelegateBackend {
@@ -45,6 +55,7 @@ impl DelegateBackend {
             shared_identities: Ok(vec![
                 json!({ "id": "id-julian", "email": JULIAN, "name": "Julian" }),
             ]),
+            shared_is_member: true,
         }
     }
 
@@ -92,6 +103,11 @@ impl DelegateBackend {
                 { "id": format!("{prefix}-sent"), "role": "sent", "name": "Sent",
                   "myRights": { "mayReadItems": true, "mayAddItems": false, "maySubmit": false } }
             ] }, call_id]),
+            "Identity/get" | "EmailSubmission/set"
+                if account == SHARED && !self.shared_is_member =>
+            {
+                error("forbidden")
+            }
             "Identity/get" if account == OWN => json!(["Identity/get", { "list": [
                 { "id": "id-lucy", "email": LUCY, "name": "Lucy" }
             ] }, call_id]),
@@ -241,6 +257,39 @@ fn assert_never_silently_from_principal(calls: &[(String, Value)]) {
             }
         }
     }
+}
+
+/// Where a send left its traces: every write went to `account`, the draft was
+/// created in that account's Drafts, and the submission moves it to that
+/// account's Sent. `prefix` names the mock's mailbox ids for the account.
+fn assert_filed_in(calls: &[(String, Value)], account: &str, prefix: &str) {
+    let writes: Vec<&Value> = calls_named(calls, "Email/set")
+        .into_iter()
+        .chain(calls_named(calls, "EmailSubmission/set"))
+        .collect();
+    assert!(!writes.is_empty(), "nothing was written: {calls:?}");
+    for args in &writes {
+        assert_eq!(args["accountId"], json!(account), "write elsewhere: {args}");
+    }
+    let (_, email) = created_email(calls);
+    assert_eq!(
+        email["mailboxIds"],
+        json!({ format!("{prefix}-drafts"): true }),
+        "draft placement: {email}"
+    );
+    let subs = calls_named(calls, "EmailSubmission/set");
+    assert_eq!(subs.len(), 1, "got: {calls:?}");
+    assert_eq!(
+        subs[0]["onSuccessUpdateEmail"]["#sub"],
+        json!({
+            "keywords/$draft": null,
+            "keywords/$seen": true,
+            format!("mailboxIds/{prefix}-sent"): true,
+            format!("mailboxIds/{prefix}-drafts"): null
+        }),
+        "sent placement: {}",
+        subs[0]
+    );
 }
 
 fn is_error(out: &Value) -> bool {
@@ -499,10 +548,70 @@ async fn on_behalf_with_the_principals_identity_sends_from_them_with_sender_you(
     assert_eq!(subs[0]["accountId"], json!(SHARED));
     assert_eq!(subs[0]["create"]["sub"]["identityId"], json!("id-julian"));
 
+    // Reachable on Stalwart only when Lucy is a member of Julian's account;
+    // the copy then lives in his mailbox, and the result has to say so.
+    assert_filed_in(&calls, SHARED, "julian");
+
     let outcome = &out["result"]["structuredContent"]["on_behalf"];
     assert_eq!(outcome["mode"], json!("sender"), "got: {out}");
+    assert_eq!(outcome["account_id"], json!(SHARED));
     assert_eq!(outcome["from"], json!(JULIAN));
     assert_eq!(outcome["sender"], json!(LUCY));
+    assert!(
+        outcome["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not in your own mailbox"),
+        "got: {out}"
+    );
+    assert_never_silently_from_principal(&calls);
+}
+
+/// The deployment the delegate spec describes: Julian shares his mailbox to
+/// Lucy by ACL, so she is not a member of his account. Stalwart then refuses
+/// `Identity/get` there even though the account carries Julian's identity
+/// and the session advertises submission on it, and the send must land
+/// entirely in Lucy's own mailbox: draft, submission and Sent.
+#[tokio::test]
+async fn an_acl_share_refuses_the_identity_lookup_and_everything_stays_in_your_mailbox() {
+    let server = start(|b| b.shared_is_member = false).await;
+    let out = call_tool(
+        harness_config(&server.uri()),
+        "send_email",
+        json!({ "from": LUCY, "to": ["nat@example.test"], "subject": "Re: Dinner",
+                "body_text": "Friday works.", "on_behalf_of": JULIAN,
+                "in_reply_to": "parent@example.test" }),
+    )
+    .await;
+    assert_eq!(out["result"]["isError"], json!(false), "got: {out}");
+    let calls = calls(&server).await;
+    assert_eq!(
+        calls_named(&calls, "Identity/get")
+            .iter()
+            .filter(|a| a["accountId"] == json!(SHARED))
+            .count(),
+        1,
+        "the shared account is asked once and refuses: {calls:?}"
+    );
+    assert_filed_in(&calls, OWN, "lucy");
+    let (_, email) = created_email(&calls);
+    assert_eq!(email["from"][0]["email"], json!(LUCY));
+    assert_eq!(email["replyTo"], json!([{ "email": JULIAN }]));
+    assert!(email.get("sender").is_none(), "got: {email}");
+    assert_eq!(email["inReplyTo"], json!(["parent@example.test"]));
+    let subs = calls_named(&calls, "EmailSubmission/set");
+    assert_eq!(subs[0]["create"]["sub"]["identityId"], json!("id-lucy"));
+
+    let outcome = &out["result"]["structuredContent"]["on_behalf"];
+    assert_eq!(outcome["mode"], json!("reply_to"), "got: {out}");
+    assert_eq!(outcome["account_id"], json!(OWN));
+    let notice = outcome["notice"].as_str().unwrap_or_default();
+    assert!(notice.contains("refused"), "got: {notice}");
+    assert!(notice.contains("filed in your own Sent"), "got: {notice}");
+    assert!(
+        notice.contains(&format!("it was not sent as {JULIAN}")),
+        "got: {notice}"
+    );
     assert_never_silently_from_principal(&calls);
 }
 
@@ -527,6 +636,7 @@ async fn on_behalf_without_an_identity_falls_back_to_reply_to_and_says_so() {
         assert_eq!(sub["accountId"], json!(OWN));
         assert_eq!(sub["create"]["sub"]["identityId"], json!("id-lucy"));
     }
+    assert_filed_in(&calls, OWN, "lucy");
     let outcome = &out["result"]["structuredContent"]["on_behalf"];
     assert_eq!(outcome["mode"], json!("reply_to"), "got: {out}");
     assert_eq!(outcome["reply_to"], json!(JULIAN));

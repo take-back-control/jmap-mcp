@@ -43,9 +43,13 @@ email tool to act there; omit it for your own account.
 
 `send_email` with `on_behalf_of: "owner@example.org"` never sends as that
 person silently. If the shared account exposes the owner's identity to you,
-the message goes out `From:` the owner with `Sender:` you; otherwise it goes
-out from your own account `From:` you with `Reply-To:` the owner. The result's
-`on_behalf.mode` (`sender` or `reply_to`) and `notice` say which. Use
+the message goes out `From:` the owner with `Sender:` you, and is submitted
+from and filed in the owner's account; otherwise it goes out from your own
+account `From:` you with `Reply-To:` the owner, filed in your own Drafts and
+Sent. The result's `on_behalf.mode` (`sender` or `reply_to`) and `notice` say
+which. On Stalwart a mailbox shared by ACL alone always takes the `reply_to`
+path: `Identity/get` and `EmailSubmission/set` are refused for any account the
+login does not own or belong to. Use
 `in_reply_to` and `references` to thread a reply into the owner's
 conversation, and `save_draft` with `account_id` to leave a draft in the
 owner's Drafts for them to send.

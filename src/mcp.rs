@@ -1189,10 +1189,14 @@ pub struct SendEmailParams {
     /// Optional address of the person this message is written for, e.g. the
     /// owner of a shared account. When that account exposes a JMAP identity
     /// for the address to this login, the message goes out with `From:` that
-    /// address and `Sender:` your own `from`, submitted from that account.
-    /// When no such identity is available it goes out from your own account
-    /// with `From:` your `from` and `Reply-To:` this address, and the result
-    /// says so. It is never sent as that person without a `Sender:`.
+    /// address and `Sender:` your own `from`, submitted from that account,
+    /// and its draft and sent copy are stored in that account, not in your
+    /// own mailbox. When no such identity is available it goes out from your
+    /// own account with `From:` your `from` and `Reply-To:` this address,
+    /// filed in your own Drafts and Sent, and the result says so. It is never
+    /// sent as that person without a `Sender:`. Stalwart lists identities and
+    /// accepts submissions only for an account the login owns or is a member
+    /// of, so a mailbox shared by ACL alone always takes the second path.
     #[serde(default)]
     pub on_behalf_of: Option<String>,
     /// With `on_behalf_of`: the shared account to look for that identity in.
@@ -1350,11 +1354,12 @@ pub struct SendEmailResult {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct OnBehalfOutcome {
     /// `"sender"`: `From:` the principal, `Sender:` you, submitted from the
-    /// principal's shared account under its identity. `"reply_to"`: no such
-    /// identity was available, so `From:` you and `Reply-To:` the principal,
-    /// submitted from your own account.
+    /// principal's shared account under its identity, with the draft and
+    /// sent copy stored there. `"reply_to"`: no such identity was available,
+    /// so `From:` you and `Reply-To:` the principal, submitted from and filed
+    /// in your own account.
     pub mode: String,
-    /// Account the message was created and submitted in.
+    /// Account the message was created, submitted and filed in.
     pub account_id: String,
     pub from: String,
     pub sender: Option<String>,
@@ -1932,7 +1937,8 @@ impl JmapMcpService {
                        conversation, including one in a shared account. `on_behalf_of` \
                        writes for another person: if a shared account exposes that \
                        person's identity to you, the message goes out From them with \
-                       Sender you; otherwise it goes out From you with Reply-To them. \
+                       Sender you and is filed in that shared account; otherwise it goes \
+                       out From you with Reply-To them, filed in your own mailbox. \
                        The result's `on_behalf` says which happened. It is never sent as \
                        the other person without a Sender.",
         annotations(
@@ -2019,7 +2025,8 @@ impl JmapMcpService {
                                 let notice = format!(
                                     "Sent with From: {principal} and Sender: {me}, submitted \
                                      from shared account {account_id} under {principal}'s \
-                                     identity.",
+                                     identity. The draft and the sent copy are stored in \
+                                     that account, not in your own mailbox.",
                                     me = from.email,
                                 );
                                 let outcome = OnBehalfOutcome {
@@ -2045,8 +2052,8 @@ impl JmapMcpService {
                                 let notice = format!(
                                     "No identity for {principal} is available to this login \
                                      ({reason}). Sent from your own account with From: {me} \
-                                     and Reply-To: {principal}; it was not sent as \
-                                     {principal}.",
+                                     and Reply-To: {principal}, filed in your own Sent; it \
+                                     was not sent as {principal}.",
                                     me = from.email,
                                 );
                                 let outcome = OnBehalfOutcome {
