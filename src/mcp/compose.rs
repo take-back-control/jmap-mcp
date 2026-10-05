@@ -61,6 +61,12 @@ pub struct ReplyEmailParams {
     /// explicit value rather than guessing.
     #[serde(default)]
     pub from: Option<String>,
+    /// Account holding `email_id`: an `account_id` from `whoami`'s
+    /// `accounts`, such as a mailbox another user has shared with you. Omit
+    /// it for your own primary account. The message is always sent from
+    /// your own account, never from this one.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -84,6 +90,12 @@ pub struct ForwardEmailParams {
     /// asking for an explicit value rather than guessing.
     #[serde(default)]
     pub from: Option<String>,
+    /// Account holding `email_id`: an `account_id` from `whoami`'s
+    /// `accounts`, such as a mailbox another user has shared with you. Omit
+    /// it for your own primary account. The message is always sent from
+    /// your own account, never from this one.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -105,6 +117,15 @@ pub struct SaveDraftParams {
     /// Optional Message-ID this draft is in reply to (sets In-Reply-To).
     #[serde(default)]
     pub in_reply_to: Option<String>,
+    /// Optional Message-IDs for the References header, oldest first, so the
+    /// draft threads into the conversation it answers.
+    #[serde(default)]
+    pub references: Vec<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -128,6 +149,11 @@ pub struct UpdateDraftParams {
     /// New plain-text body.
     #[serde(default)]
     pub body: Option<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -306,7 +332,12 @@ impl JmapMcpService {
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
+            // Sent from the caller's own account; only the original is read
+            // from `account_id`, which may be a mailbox shared with them.
             let account_id = self.jmap.account_id(&token.header_value()).await.map_err(map_jmap_err)?;
+            let source_account = self
+                .resolve_account(&token.header_value(), params.account_id.as_deref(), AccountAccess::Read)
+                .await?;
             let mailboxes = self.all_mailboxes(&token.header_value(), &account_id).await?;
             let drafts = Self::role_mailbox(&mailboxes, "drafts")
                 .ok_or_else(|| ErrorData::internal_error("no Drafts mailbox found", None))?;
@@ -316,7 +347,7 @@ impl JmapMcpService {
             let parent = self
                 .get_email(
                     &token.header_value(),
-                    &account_id,
+                    &source_account,
                     &params.email_id,
                     &["from", "to", "cc", "subject", "messageId", "references"],
                 )
@@ -473,7 +504,12 @@ impl JmapMcpService {
                 return Err(ErrorData::invalid_params("`to` must not be empty", None));
             }
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
+            // Sent from the caller's own account; only the original is read
+            // from `account_id`, which may be a mailbox shared with them.
             let account_id = self.jmap.account_id(&token.header_value()).await.map_err(map_jmap_err)?;
+            let source_account = self
+                .resolve_account(&token.header_value(), params.account_id.as_deref(), AccountAccess::Read)
+                .await?;
             let mailboxes = self.all_mailboxes(&token.header_value(), &account_id).await?;
             let drafts = Self::role_mailbox(&mailboxes, "drafts")
                 .ok_or_else(|| ErrorData::internal_error("no Drafts mailbox found", None))?;
@@ -483,7 +519,7 @@ impl JmapMcpService {
             let parent = self
                 .get_email(
                     &token.header_value(),
-                    &account_id,
+                    &source_account,
                     &params.email_id,
                     &["from", "to", "subject", "textBody", "bodyValues"],
                 )
@@ -598,7 +634,10 @@ impl JmapMcpService {
 
     /// Save a plain-text email as a draft (no submission).
     #[tool(
-        description = "Save a plain-text email as a draft in the Drafts mailbox. Does not send.",
+        description = "Save a plain-text email as a draft in the Drafts mailbox. Does not send. \
+                       With `account_id` naming a shared account the draft goes into that \
+                       account's Drafts, for its owner to finish and send; `from` may then be \
+                       one of that account's identities or one of your own addresses.",
         annotations(
             title = "Save draft",
             read_only_hint = false,
@@ -620,10 +659,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let mailboxes = self
                 .all_mailboxes(&token.header_value(), &account_id)
                 .await?;
@@ -639,11 +680,10 @@ impl JmapMcpService {
             // being sent by a human in a mail client.
             let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
             let from = self
-                .resolve_submission_identity(
+                .resolve_draft_from(
                     &token.header_value(),
                     &account_id,
-                    Some(&params.from),
-                    &[],
+                    &params.from,
                     session_email.as_deref(),
                 )
                 .await?;
@@ -657,8 +697,13 @@ impl JmapMcpService {
                 "bodyValues": { "b": { "value": params.body, "isTruncated": false } },
                 "textBody": [ { "partId": "b", "type": "text/plain" } ]
             });
-            if let Some(irt) = &params.in_reply_to {
+            let (in_reply_to, references) =
+                threading_headers(params.in_reply_to.as_deref(), &params.references)?;
+            if let Some(irt) = in_reply_to {
                 email_obj["inReplyTo"] = json!([irt]);
+            }
+            if !references.is_empty() {
+                email_obj["references"] = json!(references);
             }
 
             let resps = self
@@ -714,10 +759,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
 
             let mut patch = serde_json::Map::new();
             if let Some(from) = &params.from {
@@ -726,11 +773,10 @@ impl JmapMcpService {
                 // only fail later at submission, or worse, go out as-is.
                 let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
                 let from = self
-                    .resolve_submission_identity(
+                    .resolve_draft_from(
                         &token.header_value(),
                         &account_id,
-                        Some(from),
-                        &[],
+                        from,
                         session_email.as_deref(),
                     )
                     .await?;
@@ -823,6 +869,51 @@ impl JmapMcpService {
 }
 
 impl JmapMcpService {
+    /// Validate a draft's `From` for the account the draft is written into.
+    ///
+    /// In the caller's own account this is exactly the send-path rule. In a
+    /// shared account the draft is for that account's owner to finish, so its
+    /// `From` may be one of that account's own identities as well as one of
+    /// the caller's addresses. Saving it sends nothing: the owner sends it,
+    /// as themselves, from their own client.
+    async fn resolve_draft_from(
+        &self,
+        token: &str,
+        account_id: &str,
+        from: &str,
+        session_email: Option<&str>,
+    ) -> Result<ChosenFrom, ErrorData> {
+        if self.is_primary(token, account_id).await? {
+            return self
+                .resolve_submission_identity(token, account_id, Some(from), &[], session_email)
+                .await;
+        }
+        let own_account = self.jmap.account_id(token).await.map_err(map_jmap_err)?;
+        let mut owned = self
+            .owned_addresses(token, &own_account, session_email)
+            .await
+            .map_err(map_jmap_err)?;
+        let session = self.jmap.session_for(token).await.map_err(map_jmap_err)?;
+        if session
+            .accounts
+            .get(account_id)
+            .is_some_and(|a| a.has_capability(CAP_SUBMISSION))
+        {
+            match self.account_identities(token, account_id).await {
+                Ok(shared) => {
+                    for a in shared {
+                        if !owned.iter().any(|o| o.email.eq_ignore_ascii_case(&a.email)) {
+                            owned.push(a);
+                        }
+                    }
+                }
+                Err(e) if identity_lookup_refused(&e) => {}
+                Err(e) => return Err(map_jmap_err(e)),
+            }
+        }
+        choose_from_address(&owned, Some(from), &[], session_email)
+    }
+
     /// Fetch a single email by id with the requested properties.
     async fn get_email(
         &self,

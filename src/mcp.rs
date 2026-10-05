@@ -228,6 +228,154 @@ impl JmapMcpService {
             .and_then(|m| m.get("id").and_then(Value::as_str))
             .map(ToOwned::to_owned)
     }
+
+    /// The JMAP account a tool acts on: the caller's primary mail account
+    /// when `requested` is `None`, otherwise the named account after
+    /// [`select_account`] has checked it against this login's session.
+    async fn resolve_account(
+        &self,
+        token: &str,
+        requested: Option<&str>,
+        access: AccountAccess,
+    ) -> Result<String, ErrorData> {
+        let session = self.jmap.session_for(token).await.map_err(map_jmap_err)?;
+        select_account(&session, requested, access)
+    }
+}
+
+/// What a tool is about to do with an account. Ordered by what it needs from
+/// the account-level entry of the Session; per-mailbox `myRights` are the
+/// server's to enforce on top of this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountAccess {
+    /// Read mail: needs the mail capability.
+    Read,
+    /// Change mail or mailboxes: also needs `isReadOnly: false`.
+    Write,
+    /// List sending identities: needs the submission capability.
+    ReadIdentities,
+}
+
+/// Decide which account a tool may act on, before any request names it.
+///
+/// `None` is the primary mail account, exactly as every tool behaved before
+/// `account_id` existed. An explicit id must be an entry of the Session's
+/// `accounts` map, which is the server's own statement of what this login can
+/// see; a shared account appears there only after its owner granted access.
+///
+/// Fails closed on every absence: an account the session does not list, one
+/// without the needed capability, and, for a write, one whose `isReadOnly` is
+/// anything other than an explicit `false`. This is a pre-flight check, not
+/// the authority: Stalwart still enforces each mailbox's ACL, and its
+/// `notUpdated`/`notCreated`/`forbidden` answers reach the caller unchanged.
+fn select_account(
+    session: &crate::jmap_client::JmapSession,
+    requested: Option<&str>,
+    access: AccountAccess,
+) -> Result<String, ErrorData> {
+    let Some(requested) = requested else {
+        return session
+            .mail_account_id()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                map_jmap_err(JmapError::Parse(
+                    "session has no primary mail account".into(),
+                ))
+            });
+    };
+    let wanted = requested.trim();
+    if wanted.is_empty() {
+        return Err(ErrorData::invalid_params(
+            "account_id must not be empty; omit it to use your own account",
+            None,
+        ));
+    }
+    let Some(account) = session.accounts.get(wanted) else {
+        let mut known: Vec<&str> = session.accounts.keys().map(String::as_str).collect();
+        known.sort_unstable();
+        return Err(ErrorData::invalid_params(
+            format!(
+                "account_id {wanted} is not an account this login can access. \
+                 Accessible accounts: {}",
+                if known.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    known.join(", ")
+                }
+            ),
+            None,
+        ));
+    };
+    let label = if account.name.trim().is_empty() {
+        wanted.to_owned()
+    } else {
+        format!("{wanted} ({})", account.name)
+    };
+    let needed_cap = match access {
+        AccountAccess::Read | AccountAccess::Write => CAP_MAIL,
+        AccountAccess::ReadIdentities => CAP_SUBMISSION,
+    };
+    if !account.has_capability(needed_cap) {
+        return Err(ErrorData::invalid_params(
+            format!("account {label} does not grant {needed_cap} to this login"),
+            None,
+        ));
+    }
+    if access == AccountAccess::Write && !account.writable() {
+        return Err(ErrorData::invalid_params(
+            format!("account {label} is read-only for this login"),
+            None,
+        ));
+    }
+    Ok(wanted.to_owned())
+}
+
+/// One account of the caller's session, with the rights the session states.
+// Each bool is a separate fact the server states, serialised as a flag.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct AccountSummary {
+    pub account_id: String,
+    /// The account's display name as the server reports it, usually the
+    /// owner's login.
+    pub name: String,
+    /// The caller's own primary mail account. Tools act here when no
+    /// `account_id` is given.
+    pub primary: bool,
+    /// The server's `isPersonal`: false for an account shared by someone else.
+    pub personal: Option<bool>,
+    /// True unless the server explicitly reported `isReadOnly: false`.
+    pub read_only: bool,
+    /// Mail (`urn:ietf:params:jmap:mail`) is available on this account.
+    pub mail: bool,
+    /// Submission (`urn:ietf:params:jmap:submission`) is available, so its
+    /// identities can be listed. Whether a submission is accepted is still
+    /// decided by the server at send time.
+    pub submission: bool,
+}
+
+/// Every account in the session, primary first, then by id.
+fn account_summaries(session: &crate::jmap_client::JmapSession) -> Vec<AccountSummary> {
+    let primary = session.mail_account_id();
+    let mut out: Vec<AccountSummary> = session
+        .accounts
+        .iter()
+        .map(|(id, a)| AccountSummary {
+            account_id: id.clone(),
+            name: a.name.clone(),
+            primary: primary == Some(id.as_str()),
+            personal: a.is_personal,
+            read_only: !a.writable(),
+            mail: a.has_capability(CAP_MAIL),
+            submission: a.has_capability(CAP_SUBMISSION),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.primary
+            .cmp(&a.primary)
+            .then_with(|| a.account_id.cmp(&b.account_id))
+    });
+    out
 }
 
 // ----- helper fns (module-level) -----
@@ -865,7 +1013,11 @@ const fn default_email_limit() -> u32 {
 pub struct WhoamiResult {
     pub email: Option<String>,
     pub name: Option<String>,
+    /// The primary mail account: where every tool acts without `account_id`.
     pub account_id: Option<String>,
+    /// Every account this login can access, including mailboxes other users
+    /// have shared with it, with the account-level rights the server states.
+    pub accounts: Vec<AccountSummary>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -901,6 +1053,15 @@ pub struct MailboxesResult {
     pub mailboxes: Vec<MailboxSummary>,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct AccountParams {
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ListRecentEmailsParams {
     /// JMAP Mailbox id to list (e.g. the Inbox id from `list_mailboxes`).
@@ -908,6 +1069,11 @@ pub struct ListRecentEmailsParams {
     /// Max emails to return (default 20, capped at 50).
     #[serde(default = "default_email_limit")]
     pub limit: u32,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -934,6 +1100,11 @@ pub struct ListRecentEmailsResult {
 pub struct ReadEmailParams {
     /// JMAP Email id to fetch.
     pub email_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -1004,9 +1175,94 @@ pub struct SendEmailParams {
     /// markup would corrupt legitimate styling for no threat model.
     #[serde(default)]
     pub body_html: Option<String>,
-    /// Optional Message-ID this email is replying to (sets In-Reply-To).
+    /// Optional Message-ID this email is replying to (sets In-Reply-To), with
+    /// or without angle brackets. Take it from `get_email_headers` of the
+    /// message being answered, including one in a shared account.
     #[serde(default)]
     pub in_reply_to: Option<String>,
+    /// Optional Message-IDs for the References header, oldest first: the
+    /// parent's own References followed by the parent's Message-ID. Together
+    /// with `in_reply_to` this threads the reply into the original
+    /// conversation, including one held in a shared account.
+    #[serde(default)]
+    pub references: Vec<String>,
+    /// Optional address of the person this message is written for, e.g. the
+    /// owner of a shared account. When that account exposes a JMAP identity
+    /// for the address to this login, the message goes out with `From:` that
+    /// address and `Sender:` your own `from`, submitted from that account.
+    /// When no such identity is available it goes out from your own account
+    /// with `From:` your `from` and `Reply-To:` this address, and the result
+    /// says so. It is never sent as that person without a `Sender:`.
+    #[serde(default)]
+    pub on_behalf_of: Option<String>,
+    /// With `on_behalf_of`: the shared account to look for that identity in.
+    /// Omit it to search every shared account that offers submission.
+    #[serde(default)]
+    pub on_behalf_of_account_id: Option<String>,
+}
+
+/// Headers that say who a message is from when the author is not the person
+/// it is written for. Empty for an ordinary send.
+#[derive(Debug, Default)]
+pub struct Attribution {
+    /// `Sender:` — the person who actually sent it, when `From:` names
+    /// somebody else.
+    pub sender: Option<Value>,
+    /// `Reply-To:` — where answers should go, when `From:` is the sender.
+    pub reply_to: Option<Value>,
+}
+
+/// Most entries a References header built from caller input may carry.
+const MAX_REFERENCES: usize = 100;
+
+/// A Message-ID as JMAP carries it: the RFC 5322 `msg-id` without its angle
+/// brackets.
+///
+/// These values reach the header block of an outgoing message and are often
+/// copied from a received one, so anything that could end a header or start
+/// another is refused rather than passed through: whitespace, control
+/// characters, and stray brackets. An id must carry an `@`, as every
+/// `msg-id` does.
+fn normalize_message_id(raw: &str) -> Result<String, ErrorData> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('<')
+        .and_then(|t| t.strip_suffix('>'))
+        .unwrap_or(trimmed);
+    let valid = !inner.is_empty()
+        && inner.len() <= 998
+        && inner.contains('@')
+        && !inner
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>');
+    if valid {
+        Ok(inner.to_owned())
+    } else {
+        Err(ErrorData::invalid_params(
+            "in_reply_to/references entries must each be a single Message-ID such as \
+             <id@example.org>",
+            None,
+        ))
+    }
+}
+
+/// Validate and normalise the threading headers of an outgoing message.
+fn threading_headers(
+    in_reply_to: Option<&str>,
+    references: &[String],
+) -> Result<(Option<String>, Vec<String>), ErrorData> {
+    if references.len() > MAX_REFERENCES {
+        return Err(ErrorData::invalid_params(
+            format!("references carries more than {MAX_REFERENCES} Message-IDs"),
+            None,
+        ));
+    }
+    let irt = in_reply_to.map(normalize_message_id).transpose()?;
+    let refs = references
+        .iter()
+        .map(|r| normalize_message_id(r))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((irt, refs))
 }
 
 /// Build the JMAP `Email` object for a send.
@@ -1025,6 +1281,7 @@ fn build_email_object(
     params: &SendEmailParams,
     drafts: &str,
     from_header: &Value,
+    attribution: &Attribution,
 ) -> Result<Value, ErrorData> {
     // A briefing that arrives blank on a client that will not render HTML is
     // worse than an unstyled one, and the caller composing the HTML is the
@@ -1062,8 +1319,19 @@ fn build_email_object(
     if !bcc_addrs.is_empty() {
         email_obj["bcc"] = Value::Array(bcc_addrs);
     }
-    if let Some(irt) = &params.in_reply_to {
+    let (in_reply_to, references) =
+        threading_headers(params.in_reply_to.as_deref(), &params.references)?;
+    if let Some(irt) = in_reply_to {
         email_obj["inReplyTo"] = json!([irt]);
+    }
+    if !references.is_empty() {
+        email_obj["references"] = json!(references);
+    }
+    if let Some(sender) = &attribution.sender {
+        email_obj["sender"] = json!([sender]);
+    }
+    if let Some(reply_to) = &attribution.reply_to {
+        email_obj["replyTo"] = json!([reply_to]);
     }
     Ok(email_obj)
 }
@@ -1072,13 +1340,137 @@ fn build_email_object(
 pub struct SendEmailResult {
     pub email_id: String,
     pub submission_id: String,
+    /// Present when `on_behalf_of` was given: how the message was actually
+    /// attributed. Absent for an ordinary send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_behalf: Option<OnBehalfOutcome>,
+}
+
+/// What `send_email` did with `on_behalf_of`, stated rather than implied.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct OnBehalfOutcome {
+    /// `"sender"`: `From:` the principal, `Sender:` you, submitted from the
+    /// principal's shared account under its identity. `"reply_to"`: no such
+    /// identity was available, so `From:` you and `Reply-To:` the principal,
+    /// submitted from your own account.
+    pub mode: String,
+    /// Account the message was created and submitted in.
+    pub account_id: String,
+    pub from: String,
+    pub sender: Option<String>,
+    pub reply_to: Option<String>,
+    /// Plain-language account of the above, including why the fallback was
+    /// taken when it was.
+    pub notice: String,
+}
+
+/// Whether an identity for `on_behalf_of` can be used by this login.
+#[derive(Debug)]
+enum OnBehalfIdentity {
+    Available {
+        account_id: String,
+        identity: ChosenFrom,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+/// Method errors that mean "this login may not list identities here", as
+/// opposed to a failure of the request: only these may turn into the
+/// `Reply-To` fallback. Authentication, transport and server failures stop the
+/// send instead.
+fn identity_lookup_refused(error: &JmapError) -> bool {
+    matches!(
+        error,
+        JmapError::Method { error_type, .. }
+            if matches!(
+                error_type.as_str(),
+                "forbidden"
+                    | "accountNotFound"
+                    | "accountNotSupportedByMethod"
+                    | "unknownMethod"
+                    | "unknownCapability"
+            )
+    )
+}
+
+/// Pick the identity for `principal` among the identities each candidate
+/// account returned. Pure, so the rule is testable without a server.
+///
+/// `Ok(None)` when no account offers it; an error when more than one does,
+/// because choosing between two people's accounts is not this server's call.
+fn pick_on_behalf_identity(
+    principal: &str,
+    per_account: &[(String, Vec<Value>)],
+) -> Result<Option<(String, ChosenFrom)>, ErrorData> {
+    let mut found: Vec<(String, ChosenFrom)> = Vec::new();
+    for (account_id, identities) in per_account {
+        if let Some(identity) = identities.iter().find(|i| {
+            str_field(i, "email").is_some_and(|e| e.trim().eq_ignore_ascii_case(principal))
+        }) && let (Some(email), Some(id)) =
+            (str_field(identity, "email"), str_field(identity, "id"))
+        {
+            found.push((
+                account_id.clone(),
+                ChosenFrom {
+                    email,
+                    name: str_field(identity, "name"),
+                    identity_id: id,
+                },
+            ));
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => {
+            let ids: Vec<&str> = found.iter().map(|(a, _)| a.as_str()).collect();
+            Err(ErrorData::invalid_params(
+                format!(
+                    "{principal} has an identity in more than one shared account ({}); \
+                     pass on_behalf_of_account_id",
+                    ids.join(", ")
+                ),
+                None,
+            ))
+        }
+    }
+}
+
+/// An address given as `on_behalf_of`: a bare `local@domain`, not a role
+/// address.
+fn validate_principal_address(raw: &str) -> Result<String, ErrorData> {
+    let principal = raw.trim();
+    let well_formed = principal
+        .split_once('@')
+        .is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@'))
+        && !principal
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | '"'));
+    if !well_formed {
+        return Err(ErrorData::invalid_params(
+            "on_behalf_of must be a single bare email address such as julian@example.org",
+            None,
+        ));
+    }
+    if is_role_address(principal) {
+        return Err(ErrorData::invalid_params(
+            format!("{principal} is a shared role address and cannot be a principal"),
+            None,
+        ));
+    }
+    Ok(principal.to_owned())
 }
 
 #[tool_router(router = core_router)]
 impl JmapMcpService {
     /// Identity sanity-check: the authenticated user's email + JMAP account.
     #[tool(
-        description = "Return the authenticated user's email address and JMAP account id.",
+        description = "Return the authenticated user's email address, primary JMAP account id, \
+                       and every account this login can access (its own and any shared with \
+                       it) with the rights the server states for each. Pass one of those ids \
+                       as `account_id` to other tools to act on a shared account.",
         annotations(title = "Who am I", read_only_hint = true)
     )]
     async fn whoami(
@@ -1110,6 +1502,7 @@ impl JmapMcpService {
                 email,
                 name: id.as_ref().and_then(|i| i.name.clone()),
                 account_id: session.mail_account_id().map(ToOwned::to_owned),
+                accounts: account_summaries(&session),
             })
         }
         .instrument(span.clone())
@@ -1121,12 +1514,16 @@ impl JmapMcpService {
 
     /// List the caller's sendable identities (from-addresses).
     #[tool(
-        description = "List the email identities (from-addresses) the user can send as.",
+        description = "List the email identities (from-addresses) the user can send as. With \
+                       `account_id` naming a shared account, list that account's own JMAP \
+                       identities instead: an identity there is what `send_email`'s \
+                       `on_behalf_of` needs.",
         annotations(title = "Get identities", read_only_hint = true)
     )]
     async fn get_identities(
         &self,
         ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<AccountParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
         let started = Instant::now();
         let user = identity_from_ctx(&ctx)
@@ -1137,18 +1534,29 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::ReadIdentities,
+                )
+                .await?;
             let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
             // Identities alone are not the mailbox's address list: personal
             // aliases have no Identity object, so they must be merged in or
             // they are invisible here and unusable as a From.
-            let owned = self
-                .owned_addresses(&token.header_value(), &account_id, session_email.as_deref())
-                .await
-                .map_err(map_jmap_err)?;
+            //
+            // A shared account lists its own `Identity/get` and nothing else:
+            // principal aliases and operator-declared addresses belong to the
+            // login, not to an account somebody shared with it.
+            let owned = if self.is_primary(&token.header_value(), &account_id).await? {
+                self.owned_addresses(&token.header_value(), &account_id, session_email.as_deref())
+                    .await
+                    .map_err(map_jmap_err)?
+            } else {
+                self.account_identities(&token.header_value(), &account_id)
+                    .await
+                    .map_err(map_jmap_err)?
+            };
             let mut identities: Vec<Identity> = owned
                 .into_iter()
                 .map(|a| Identity {
@@ -1183,12 +1591,15 @@ impl JmapMcpService {
 
     /// List the caller's mailboxes (folders) with unread/total counts.
     #[tool(
-        description = "List all mailboxes (folders) with their roles and unread/total message counts.",
+        description = "List all mailboxes (folders) with their roles and unread/total message \
+                       counts, in your own account or in the shared account named by \
+                       `account_id`.",
         annotations(title = "List mailboxes", read_only_hint = true)
     )]
     async fn list_mailboxes(
         &self,
         ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<AccountParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
         let started = Instant::now();
         let user = identity_from_ctx(&ctx)
@@ -1199,10 +1610,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let list = self
                 .all_mailboxes(&token.header_value(), &account_id)
                 .await?;
@@ -1257,7 +1670,9 @@ impl JmapMcpService {
         let (mut result, count) = async {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-            let account_id = self.jmap.account_id(&token.header_value()).await.map_err(map_jmap_err)?;
+            let account_id = self
+                .resolve_account(&token.header_value(), params.account_id.as_deref(), AccountAccess::Read)
+                .await?;
             let limit = capped_email_limit(params.limit);
             // Email/query (filter by mailbox, sort newest-first) → Email/get
             // via back-reference, in one round-trip.
@@ -1372,10 +1787,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let resps = self
                 .jmap
                 .call(
@@ -1510,7 +1927,14 @@ impl JmapMcpService {
                        submits it, and moves the copy to Sent. `body_text` is always \
                        required; supply `body_html` as well for a styled message and both \
                        parts go out, so a client that does not render HTML still shows \
-                       something. HTML with an empty `body_text` is refused.",
+                       something. HTML with an empty `body_text` is refused. \
+                       `in_reply_to` and `references` thread a reply into an existing \
+                       conversation, including one in a shared account. `on_behalf_of` \
+                       writes for another person: if a shared account exposes that \
+                       person's identity to you, the message goes out From them with \
+                       Sender you; otherwise it goes out From you with Reply-To them. \
+                       The result's `on_behalf` says which happened. It is never sent as \
+                       the other person without a Sender.",
         annotations(
             title = "Send email",
             read_only_hint = false,
@@ -1533,12 +1957,121 @@ impl JmapMcpService {
             if params.to.is_empty() {
                 return Err(ErrorData::invalid_params("`to` must not be empty", None));
             }
+            if params.on_behalf_of_account_id.is_some() && params.on_behalf_of.is_none() {
+                return Err(ErrorData::invalid_params(
+                    "on_behalf_of_account_id requires on_behalf_of",
+                    None,
+                ));
+            }
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-            let account_id = self
+            let own_account = self
                 .jmap
                 .account_id(&token.header_value())
                 .await
                 .map_err(map_jmap_err)?;
+
+            // Resolve the sending identity by from-address. Accepts any
+            // address the mailbox owns, including aliases with no Identity
+            // object; refuses shared role addresses. With `on_behalf_of` this
+            // is still the caller's own address: it becomes `Sender:` or, in
+            // the fallback, `From:`.
+            let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
+            let from = self
+                .resolve_submission_identity(
+                    &token.header_value(),
+                    &own_account,
+                    Some(&params.from),
+                    &[],
+                    session_email.as_deref(),
+                )
+                .await?;
+
+            let (account_id, from_header, identity_id, attribution, on_behalf) =
+                match params.on_behalf_of.as_deref() {
+                    None => (
+                        own_account,
+                        from.header(),
+                        from.identity_id.clone(),
+                        Attribution::default(),
+                        None,
+                    ),
+                    Some(raw) => {
+                        let principal = validate_principal_address(raw)?;
+                        if principal.eq_ignore_ascii_case(&from.email) {
+                            return Err(ErrorData::invalid_params(
+                                "on_behalf_of names your own from address; omit it to send \
+                                 as yourself",
+                                None,
+                            ));
+                        }
+                        match self
+                            .on_behalf_identity(
+                                &token.header_value(),
+                                &principal,
+                                params.on_behalf_of_account_id.as_deref(),
+                            )
+                            .await?
+                        {
+                            OnBehalfIdentity::Available {
+                                account_id,
+                                identity,
+                            } => {
+                                let notice = format!(
+                                    "Sent with From: {principal} and Sender: {me}, submitted \
+                                     from shared account {account_id} under {principal}'s \
+                                     identity.",
+                                    me = from.email,
+                                );
+                                let outcome = OnBehalfOutcome {
+                                    mode: "sender".to_owned(),
+                                    account_id: account_id.clone(),
+                                    from: identity.email.clone(),
+                                    sender: Some(from.email.clone()),
+                                    reply_to: None,
+                                    notice,
+                                };
+                                (
+                                    account_id,
+                                    identity.header(),
+                                    identity.identity_id,
+                                    Attribution {
+                                        sender: Some(from.header()),
+                                        reply_to: None,
+                                    },
+                                    Some(outcome),
+                                )
+                            }
+                            OnBehalfIdentity::Unavailable { reason } => {
+                                let notice = format!(
+                                    "No identity for {principal} is available to this login \
+                                     ({reason}). Sent from your own account with From: {me} \
+                                     and Reply-To: {principal}; it was not sent as \
+                                     {principal}.",
+                                    me = from.email,
+                                );
+                                let outcome = OnBehalfOutcome {
+                                    mode: "reply_to".to_owned(),
+                                    account_id: own_account.clone(),
+                                    from: from.email.clone(),
+                                    sender: None,
+                                    reply_to: Some(principal.clone()),
+                                    notice,
+                                };
+                                (
+                                    own_account,
+                                    from.header(),
+                                    from.identity_id.clone(),
+                                    Attribution {
+                                        sender: None,
+                                        reply_to: Some(json!({ "email": principal })),
+                                    },
+                                    Some(outcome),
+                                )
+                            }
+                        }
+                    }
+                };
+
             let mailboxes = self
                 .all_mailboxes(&token.header_value(), &account_id)
                 .await?;
@@ -1546,21 +2079,7 @@ impl JmapMcpService {
                 .ok_or_else(|| ErrorData::internal_error("no Drafts mailbox found", None))?;
             let sent = Self::role_mailbox(&mailboxes, "sent");
 
-            // Resolve the sending identity by from-address. Accepts any
-            // address the mailbox owns, including aliases with no Identity
-            // object; refuses shared role addresses.
-            let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
-            let from = self
-                .resolve_submission_identity(
-                    &token.header_value(),
-                    &account_id,
-                    Some(&params.from),
-                    &[],
-                    session_email.as_deref(),
-                )
-                .await?;
-
-            let email_obj = build_email_object(&params, &drafts, &from.header())?;
+            let email_obj = build_email_object(&params, &drafts, &from_header, &attribution)?;
 
             // onSuccessUpdateEmail: clear $draft, mark $seen, move to Sent.
             let mut patch = json!({ "keywords/$draft": null, "keywords/$seen": true });
@@ -1586,7 +2105,7 @@ impl JmapMcpService {
                                 "accountId": account_id,
                                 "create": {
                                     "sub": {
-                                        "identityId": from.identity_id,
+                                        "identityId": identity_id,
                                         "emailId": "#draft"
                                     }
                                 },
@@ -1625,6 +2144,7 @@ impl JmapMcpService {
             structured_result(&SendEmailResult {
                 email_id,
                 submission_id,
+                on_behalf,
             })
         }
         .instrument(span.clone())
@@ -1865,6 +2385,127 @@ impl JmapMcpService {
         choose_from_address(&owned, from, preferred, session_email)
     }
 
+    /// Is `account_id` this login's own primary mail account?
+    async fn is_primary(&self, token: &str, account_id: &str) -> Result<bool, ErrorData> {
+        let session = self.jmap.session_for(token).await.map_err(map_jmap_err)?;
+        Ok(session.mail_account_id() == Some(account_id))
+    }
+
+    /// A shared account's own JMAP identities, as sendable addresses. No
+    /// principal aliases and no operator-declared addresses: those belong to
+    /// the login, not to an account somebody shared with it.
+    async fn account_identities(
+        &self,
+        token: &str,
+        account_id: &str,
+    ) -> Result<Vec<OwnedAddress>, JmapError> {
+        Ok(self
+            .identity_list(token, account_id)
+            .await?
+            .iter()
+            .filter_map(|i| {
+                Some(OwnedAddress {
+                    email: str_field(i, "email")?,
+                    identity_id: Some(str_field(i, "id")?),
+                    name: str_field(i, "name"),
+                })
+            })
+            .collect())
+    }
+
+    /// Find an identity for `principal` that this login may submit under, in
+    /// a shared account.
+    ///
+    /// Availability is what the server says, read rather than assumed: the
+    /// account must be in this login's session with the mail and submission
+    /// capabilities and `isReadOnly: false`, and its `Identity/get` must list
+    /// the principal's address. Anything short of that is `Unavailable` with
+    /// the reason, which the caller turns into the `Reply-To` fallback.
+    /// Authentication, transport and server failures are errors, never a
+    /// fallback: a send that cannot tell is not a send that may guess.
+    async fn on_behalf_identity(
+        &self,
+        token: &str,
+        principal: &str,
+        requested_account: Option<&str>,
+    ) -> Result<OnBehalfIdentity, ErrorData> {
+        let session = self.jmap.session_for(token).await.map_err(map_jmap_err)?;
+        let primary = session.mail_account_id();
+        let usable = |a: &crate::jmap_client::SessionAccount| {
+            a.has_capability(CAP_MAIL) && a.has_capability(CAP_SUBMISSION) && a.writable()
+        };
+
+        let candidates: Vec<String> = if let Some(requested) = requested_account {
+            // An unknown id is the caller's mistake, not an unavailable
+            // identity: refuse it the same way every tool does.
+            let id = select_account(&session, Some(requested), AccountAccess::Read)?;
+            if primary == Some(id.as_str()) {
+                return Err(ErrorData::invalid_params(
+                    "on_behalf_of_account_id must name the shared account, not your own",
+                    None,
+                ));
+            }
+            if !session.accounts.get(&id).is_some_and(usable) {
+                return Ok(OnBehalfIdentity::Unavailable {
+                    reason: format!(
+                        "shared account {id} does not grant this login submission with write \
+                         access"
+                    ),
+                });
+            }
+            vec![id]
+        } else {
+            let mut ids: Vec<String> = session
+                .accounts
+                .iter()
+                .filter(|(id, a)| primary != Some(id.as_str()) && usable(a))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        if candidates.is_empty() {
+            return Ok(OnBehalfIdentity::Unavailable {
+                reason: "no account shared with this login grants submission with write access"
+                    .to_owned(),
+            });
+        }
+
+        let mut per_account = Vec::with_capacity(candidates.len());
+        let mut refused = Vec::new();
+        for account_id in candidates {
+            match self.identity_list(token, &account_id).await {
+                Ok(list) => per_account.push((account_id, list)),
+                Err(e) if identity_lookup_refused(&e) => {
+                    refused.push(format!("{account_id}: {e}"));
+                }
+                Err(e) => return Err(map_jmap_err(e)),
+            }
+        }
+        if let Some((account_id, identity)) = pick_on_behalf_identity(principal, &per_account)? {
+            return Ok(OnBehalfIdentity::Available {
+                account_id,
+                identity,
+            });
+        }
+        let searched: Vec<&str> = per_account.iter().map(|(a, _)| a.as_str()).collect();
+        let mut reasons = Vec::new();
+        if searched.is_empty() {
+            reasons.push("no shared account let this login list identities".to_owned());
+        } else {
+            reasons.push(format!(
+                "no identity for that address in shared account(s) {}",
+                searched.join(", ")
+            ));
+        }
+        if !refused.is_empty() {
+            reasons.push(format!("identity lookup refused in {}", refused.join("; ")));
+        }
+        Ok(OnBehalfIdentity::Unavailable {
+            reason: reasons.join("; "),
+        })
+    }
+
     /// Spawn a fire-and-forget audit note for a write tool, if the caller
     /// has designated an audit mailbox. Skips rate-limit and authentication
     /// errors, for which an audit write would only repeat the failure.
@@ -1963,6 +2604,9 @@ mod tests {
             body_text: body_text.into(),
             body_html: body_html.map(ToOwned::to_owned),
             in_reply_to: None,
+            references: Vec::new(),
+            on_behalf_of: None,
+            on_behalf_of_account_id: None,
         }
     }
 
@@ -1976,6 +2620,7 @@ mod tests {
             &send_params("plain only", None),
             "mb-drafts",
             &json!({ "email": "lucy@lindner.earth" }),
+            &Attribution::default(),
         )
         .expect("a text-only send is always valid");
         assert_eq!(
@@ -2001,6 +2646,7 @@ mod tests {
             &send_params("plain fallback", Some("<h1>Briefing</h1>")),
             "mb-drafts",
             &json!({ "email": "lucy@lindner.earth" }),
+            &Attribution::default(),
         )
         .expect("text plus html is valid");
 
@@ -2028,6 +2674,7 @@ mod tests {
             &send_params("t", Some(html)),
             "d",
             &json!({ "email": "a@b.test" }),
+            &Attribution::default(),
         )
         .expect("text plus html is valid");
         let part = obj["htmlBody"][0]["partId"].as_str().unwrap();
@@ -2047,6 +2694,7 @@ mod tests {
                 &send_params(empty, Some("<p>x</p>")),
                 "d",
                 &json!({ "email": "a@b.test" }),
+                &Attribution::default(),
             )
             .expect_err("must be refused");
             assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
@@ -2060,8 +2708,18 @@ mod tests {
         // And the two cases that must still be accepted, so the guard is not
         // simply refusing everything.
         let from = json!({ "email": "a@b.test" });
-        assert!(build_email_object(&send_params("text", Some("<p>x</p>")), "d", &from).is_ok());
-        assert!(build_email_object(&send_params("", None), "d", &from).is_ok());
+        assert!(
+            build_email_object(
+                &send_params("text", Some("<p>x</p>")),
+                "d",
+                &from,
+                &Attribution::default()
+            )
+            .is_ok()
+        );
+        assert!(
+            build_email_object(&send_params("", None), "d", &from, &Attribution::default()).is_ok()
+        );
     }
 
     /// The owner must be matched against the account **Stalwart** reports, not
@@ -2703,6 +3361,7 @@ mod tests {
             &send_params("plain fallback", Some(html)),
             "mb-drafts",
             &json!({ "email": "lucy@lindner.earth" }),
+            &Attribution::default(),
         )
         .expect("text plus html is valid");
 
@@ -2828,6 +3487,7 @@ mod tests {
             &send_params("plain only", None),
             "mb-drafts",
             &json!({ "email": "lucy@lindner.earth" }),
+            &Attribution::default(),
         )
         .expect("a text-only send is always valid");
         assert_eq!(extract_html_body(&sent), None);
@@ -2886,5 +3546,143 @@ mod tests {
         let mut body = "a".repeat(MAX_TEXT_BODY_BYTES);
         truncate_text_body(&mut body);
         assert_eq!(body.len(), MAX_TEXT_BODY_BYTES);
+    }
+
+    fn delegate_session(shared: &Value) -> crate::jmap_client::JmapSession {
+        serde_json::from_value(json!({
+            "apiUrl": "a", "downloadUrl": "d", "uploadUrl": "u",
+            "username": "lucy@lindner.earth",
+            "primaryAccounts": { CAP_MAIL: "acct-lucy" },
+            "accounts": {
+                "acct-lucy": { "name": "lucy@lindner.earth", "isPersonal": true,
+                    "isReadOnly": false,
+                    "accountCapabilities": { CAP_MAIL: {}, CAP_SUBMISSION: {} } },
+                "acct-julian": shared
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn no_account_id_is_the_primary_account_whatever_the_access() {
+        let session = delegate_session(&json!({ "isReadOnly": true }));
+        for access in [
+            AccountAccess::Read,
+            AccountAccess::Write,
+            AccountAccess::ReadIdentities,
+        ] {
+            assert_eq!(select_account(&session, None, access).unwrap(), "acct-lucy");
+        }
+    }
+
+    #[test]
+    fn an_absent_is_read_only_is_read_only() {
+        // RFC 8620 makes `isReadOnly` mandatory; a server that omits it has
+        // not granted write access, and none is inferred.
+        let session = delegate_session(&json!({ "accountCapabilities": { CAP_MAIL: {} } }));
+        assert!(select_account(&session, Some("acct-julian"), AccountAccess::Read).is_ok());
+        let err = select_account(&session, Some("acct-julian"), AccountAccess::Write).unwrap_err();
+        assert!(err.message.contains("read-only"), "{err:?}");
+    }
+
+    #[test]
+    fn a_shared_account_without_mail_is_refused_even_for_reads() {
+        let session = delegate_session(&json!({ "isReadOnly": false, "accountCapabilities": {} }));
+        assert!(select_account(&session, Some("acct-julian"), AccountAccess::Read).is_err());
+    }
+
+    #[test]
+    fn identities_need_the_submission_capability() {
+        let session = delegate_session(
+            &json!({ "isReadOnly": false, "accountCapabilities": { CAP_MAIL: {} } }),
+        );
+        assert!(
+            select_account(&session, Some("acct-julian"), AccountAccess::ReadIdentities).is_err()
+        );
+    }
+
+    #[test]
+    fn an_empty_account_id_is_not_read_as_the_primary() {
+        let session = delegate_session(&json!({}));
+        assert!(select_account(&session, Some("  "), AccountAccess::Read).is_err());
+    }
+
+    #[test]
+    fn message_ids_are_unbracketed_and_header_safe() {
+        assert_eq!(normalize_message_id(" <a@b> ").unwrap(), "a@b");
+        assert_eq!(normalize_message_id("a@b").unwrap(), "a@b");
+        for bad in [
+            "",
+            "<>",
+            "nobody",
+            "a@b\r\nBcc: x@y",
+            "a b@c",
+            "<a@b",
+            "a@b>x",
+            "<<a@b>>",
+        ] {
+            assert!(
+                normalize_message_id(bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        let too_many = vec!["a@b".to_owned(); MAX_REFERENCES + 1];
+        assert!(threading_headers(None, &too_many).is_err());
+    }
+
+    #[test]
+    fn a_principal_offered_by_two_accounts_is_ambiguous_not_guessed() {
+        let ident = json!([{ "id": "i", "email": "Julian@Kampong.Social", "name": "J" }]);
+        let one = vec![("acct-julian".to_owned(), ident.as_array().unwrap().clone())];
+        let (account, chosen) = pick_on_behalf_identity("julian@kampong.social", &one)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (account.as_str(), chosen.identity_id.as_str()),
+            ("acct-julian", "i")
+        );
+        let two = vec![one[0].clone(), ("acct-other".to_owned(), one[0].1.clone())];
+        assert!(pick_on_behalf_identity("julian@kampong.social", &two).is_err());
+        assert!(
+            pick_on_behalf_identity("nobody@kampong.social", &one)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_principal_is_one_bare_personal_address() {
+        assert_eq!(
+            validate_principal_address(" julian@kampong.social ").unwrap(),
+            "julian@kampong.social"
+        );
+        for bad in [
+            "julian",
+            "a@b@c",
+            "Julian <julian@kampong.social>",
+            "a@b, c@d",
+            "postmaster@kampong.social",
+        ] {
+            assert!(
+                validate_principal_address(bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn attribution_headers_are_added_only_when_given() {
+        let obj = build_email_object(
+            &send_params("t", None),
+            "d",
+            &json!({ "email": "julian@kampong.social" }),
+            &Attribution {
+                sender: Some(json!({ "email": "lucy@lindner.earth" })),
+                reply_to: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(obj["sender"], json!([{ "email": "lucy@lindner.earth" }]));
+        assert!(obj.get("replyTo").is_none());
     }
 }

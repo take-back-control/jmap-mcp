@@ -10,6 +10,11 @@ use super::*;
 pub struct GetMailboxInfoParams {
     /// JMAP Mailbox id to inspect (from `list_mailboxes`).
     pub mailbox_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -36,6 +41,11 @@ pub struct SearchEmailsParams {
     /// Max results to return (default 20, capped at 50).
     #[serde(default = "default_email_limit")]
     pub limit: u32,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -65,6 +75,11 @@ pub struct ReadThreadParams {
     /// Max emails to return from the thread (default 20, capped at 50).
     #[serde(default = "default_email_limit")]
     pub limit: u32,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -92,6 +107,11 @@ pub struct GetUnreadSummaryParams {
     /// Optional list of Mailbox ids to summarise. Omit for all mailboxes.
     #[serde(default)]
     pub mailbox_ids: Option<Vec<String>>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -114,6 +134,11 @@ pub struct ListRecentActivityParams {
     /// Max mailboxes to return, ranked by unread count (default 20, capped at 50).
     #[serde(default = "default_email_limit")]
     pub limit: u32,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -135,6 +160,11 @@ pub struct ListRecentActivityResult {
 pub struct GetEmailHeadersParams {
     /// JMAP Email id whose headers to fetch.
     pub email_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -153,6 +183,11 @@ pub struct GetEmailHeadersResult {
 pub struct ListAttachmentsParams {
     /// JMAP Email id whose attachments to list.
     pub email_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -198,10 +233,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let resps = self
                 .jmap
                 .call(
@@ -274,10 +311,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let limit = capped_email_limit(params.limit);
 
             let mut filter = json!({ "text": params.query });
@@ -422,7 +461,9 @@ impl JmapMcpService {
         let (mut result, count) = async {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-            let account_id = self.jmap.account_id(&token.header_value()).await.map_err(map_jmap_err)?;
+            let account_id = self
+                .resolve_account(&token.header_value(), params.account_id.as_deref(), AccountAccess::Read)
+                .await?;
             let limit = capped_email_limit(params.limit) as usize;
 
             // Thread/get → Email/get on the thread's emailIds via back-ref.
@@ -542,10 +583,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let ids = params.mailbox_ids.as_ref().map_or(Value::Null, |v| {
                 Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
             });
@@ -629,10 +672,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let limit = capped_email_limit(params.limit) as usize;
             let mut list = self
                 .all_mailboxes(&token.header_value(), &account_id)
@@ -703,7 +748,9 @@ impl JmapMcpService {
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-            let account_id = self.jmap.account_id(&token.header_value()).await.map_err(map_jmap_err)?;
+            let account_id = self
+                .resolve_account(&token.header_value(), params.account_id.as_deref(), AccountAccess::Read)
+                .await?;
             let resps = self
                 .jmap
                 .call(
@@ -803,10 +850,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let resps = self
                 .jmap
                 .call(

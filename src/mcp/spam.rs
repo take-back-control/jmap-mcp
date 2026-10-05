@@ -10,6 +10,11 @@ use super::*;
 pub struct MarkAsSpamParams {
     /// JMAP Email ids to move into the Junk mailbox.
     pub email_ids: Vec<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -24,6 +29,11 @@ pub struct MarkAsSpamResult {
 pub struct MarkAsNotSpamParams {
     /// JMAP Email ids to move back into the Inbox.
     pub email_ids: Vec<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -65,10 +75,12 @@ impl JmapMcpService {
             }
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let mailboxes = self
                 .all_mailboxes(&token.header_value(), &account_id)
                 .await?;
@@ -127,10 +139,12 @@ impl JmapMcpService {
             }
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let mailboxes = self
                 .all_mailboxes(&token.header_value(), &account_id)
                 .await?;

@@ -2,6 +2,36 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## Unreleased
+
+### Added
+
+- Shared accounts. `whoami` and `get_account_info` list every account in the
+  caller's JMAP session (their own and any shared with them) with the
+  account-level rights the session states; `get_account_info` adds each
+  mailbox's `myRights`. Every tool that takes a mailbox or email id, plus
+  `list_mailboxes` and `get_identities`, accepts an optional `account_id`
+  defaulting to the primary account. An explicit id must be listed in the
+  session, have the mail capability, and for writes report
+  `isReadOnly: false`; anything else is refused before a request is made.
+  `reply_email` and `forward_email` read the original from `account_id` and
+  always send from the caller's own account.
+- `send_email` `references` and `on_behalf_of`. With `on_behalf_of`, the
+  message goes out `From:` the principal with `Sender:` the caller, submitted
+  from the shared account, only when that account's `Identity/get` lists the
+  principal's address to this login. Otherwise it goes out from the caller's
+  own account `From:` the caller with `Reply-To:` the principal, and the
+  result's `on_behalf` says which happened and why. A failed (rather than
+  refused) identity lookup stops the send instead of falling back.
+- `save_draft` / `update_draft` with `account_id` write into the shared
+  account's Drafts; `from` may be one of that account's identities or one of
+  the caller's own addresses. `save_draft` also takes `references`.
+
+### Changed
+
+- `in_reply_to` is now validated and sent without angle brackets; a value
+  carrying whitespace, control characters or stray brackets is refused.
+
 ## 0.2.14 — 2026-08-20
 
 ### Fixed

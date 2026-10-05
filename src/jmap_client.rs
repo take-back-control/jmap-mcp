@@ -63,6 +63,45 @@ pub struct JmapSession {
     pub primary_accounts: HashMap<String, String>,
     #[serde(default)]
     pub username: Option<String>,
+    /// Every account this credential can see (RFC 8620 §2), keyed by account
+    /// id: the caller's own plus any another principal has shared with it.
+    /// Absent from the document deserialises as empty, which grants nothing:
+    /// an explicit `account_id` must name an entry here.
+    #[serde(default)]
+    pub accounts: HashMap<String, SessionAccount>,
+}
+
+/// One entry of the Session's `accounts` map (RFC 8620 §2).
+///
+/// These are the *account-level* facts only. Per-mailbox rights on a shared
+/// account (`mayReadItems`, `mayAddItems`, `maySubmit`, …) live on each
+/// Mailbox's `myRights` (RFC 8621 §2) and are enforced by the server.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SessionAccount {
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "isPersonal", default)]
+    pub is_personal: Option<bool>,
+    /// `None` when the server omitted the mandatory field, which every
+    /// caller must treat as read-only: a write permission is never inferred
+    /// from an absent field.
+    #[serde(rename = "isReadOnly", default)]
+    pub is_read_only: Option<bool>,
+    #[serde(rename = "accountCapabilities", default)]
+    pub account_capabilities: HashMap<String, Value>,
+}
+
+impl SessionAccount {
+    #[must_use]
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.account_capabilities.contains_key(cap)
+    }
+
+    /// Writable only when the server said so explicitly.
+    #[must_use]
+    pub fn writable(&self) -> bool {
+        self.is_read_only == Some(false)
+    }
 }
 
 impl JmapSession {
@@ -282,15 +321,13 @@ impl JmapClient {
     pub async fn download_blob(
         &self,
         token: &str,
+        account_id: &str,
         blob_id: &str,
         content_type: &str,
         name: &str,
         max_bytes: u64,
     ) -> Result<Vec<u8>, JmapError> {
         let session = self.session_for(token).await?;
-        let account_id = session
-            .mail_account_id()
-            .ok_or_else(|| JmapError::Parse("session has no primary mail account".into()))?;
         let url = expand_download_url(
             &session.download_url,
             account_id,

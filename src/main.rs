@@ -11,6 +11,9 @@ mod audit_mailbox;
 mod auth;
 mod config;
 mod content_sandbox;
+/// Handler-level tests for shared accounts and `on_behalf_of`.
+#[cfg(test)]
+mod delegate_tests;
 mod jmap_client;
 mod last_used;
 mod logto_oidc;

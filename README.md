@@ -33,6 +33,27 @@ annotations:
   verification
 - **Self-audit:** append envelope-only audit notes to a designated mailbox
 
+## Shared accounts and writing on behalf
+
+When another user shares their mailbox with you, it appears in your JMAP
+session as a second account. `whoami` lists every account with
+`read_only`, `mail` and `submission` flags; `get_account_info` adds each
+mailbox's `myRights`. Pass an account's id as `account_id` to any mailbox or
+email tool to act there; omit it for your own account.
+
+`send_email` with `on_behalf_of: "owner@example.org"` never sends as that
+person silently. If the shared account exposes the owner's identity to you,
+the message goes out `From:` the owner with `Sender:` you; otherwise it goes
+out from your own account `From:` you with `Reply-To:` the owner. The result's
+`on_behalf.mode` (`sender` or `reply_to`) and `notice` say which. Use
+`in_reply_to` and `references` to thread a reply into the owner's
+conversation, and `save_draft` with `account_id` to leave a draft in the
+owner's Drafts for them to send.
+
+These semantics follow RFC 8620/8621. Which rights Stalwart grants a sharee,
+and whether it accepts a submission whose `From` belongs to the sharing
+principal, are not yet verified against a live server.
+
 Sender-controlled bodies, subjects, snippets, addresses, structured headers,
 and attachment filenames are treated as untrusted. Returned bodies are wrapped
 in `<email:message trust="external">` delimiters, prompt-injection markers are

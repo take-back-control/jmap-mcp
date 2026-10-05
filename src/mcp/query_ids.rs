@@ -61,6 +61,11 @@ pub struct QueryEmailIdsParams {
     /// account, mailbox, date window and sort the state belongs to. Must be
     /// sent together with `expected_query_state`, copied exactly (case-sensitive).
     pub expected_query_fingerprint: Option<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 /// A caller-supplied `UTCDate`: the caller's own text, and the instant it
@@ -674,10 +679,12 @@ impl JmapMcpService {
             let query = ValidatedQuery::new(&params)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let ValidatedQuery {
                 filter,
                 position,

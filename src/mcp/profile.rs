@@ -107,6 +107,45 @@ pub struct AccountInfoResult {
     pub server: Option<String>,
     pub quota_used_bytes: Option<u64>,
     pub quota_max_bytes: Option<u64>,
+    /// Every account this login can access, its own and any shared with it,
+    /// with the account-level rights from the session and the per-mailbox
+    /// rights (`myRights`, RFC 8621 §2) the server reports for this login.
+    pub accounts: Vec<AccountRights>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct AccountRights {
+    #[serde(flatten)]
+    pub account: AccountSummary,
+    /// Each mailbox with this login's `myRights` on it, verbatim from the
+    /// server. `None` when the account has no mail capability or the server
+    /// refused the listing (then `mailboxes_error` says why).
+    pub mailboxes: Option<Vec<MailboxRights>>,
+    pub mailboxes_error: Option<String>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct MailboxRights {
+    pub id: String,
+    pub name: String,
+    pub role: Option<String>,
+    /// `mayReadItems`, `mayAddItems`, `mayRemoveItems`, `maySetSeen`,
+    /// `maySetKeywords`, `mayCreateChild`, `mayRename`, `mayDelete`,
+    /// `maySubmit`, as the server reports them.
+    pub rights: std::collections::BTreeMap<String, bool>,
+}
+
+/// Method errors that mean this login may not list mailboxes in an account,
+/// as opposed to a failed request.
+fn mailbox_listing_refused(error: &JmapError) -> bool {
+    matches!(
+        error,
+        JmapError::Method { error_type, .. }
+            if matches!(
+                error_type.as_str(),
+                "forbidden" | "accountNotFound" | "accountNotSupportedByMethod"
+            )
+    )
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -124,6 +163,51 @@ pub struct SetAuditMailboxParams {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct SetAuditMailboxResult {
     pub mailbox_id: String,
+}
+
+impl JmapMcpService {
+    /// Every mailbox in `account_id` with this login's `myRights` on it.
+    async fn mailbox_rights(
+        &self,
+        token: &str,
+        account_id: &str,
+    ) -> Result<Vec<MailboxRights>, JmapError> {
+        let resps = self
+            .jmap
+            .call(
+                token,
+                &[CAP_CORE, CAP_MAIL],
+                vec![(
+                    "Mailbox/get",
+                    json!({
+                        "accountId": account_id,
+                        "ids": Value::Null,
+                        "properties": ["id", "name", "role", "myRights"]
+                    }),
+                    "m",
+                )],
+            )
+            .await?;
+        Ok(method_list(&resps, "Mailbox/get")
+            .iter()
+            .filter_map(|m| {
+                Some(MailboxRights {
+                    id: str_field(m, "id")?,
+                    name: str_field(m, "name").unwrap_or_default(),
+                    role: str_field(m, "role"),
+                    rights: m
+                        .get("myRights")
+                        .and_then(Value::as_object)
+                        .map(|o| {
+                            o.iter()
+                                .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
 }
 
 #[tool_router(router = profile_router, vis = "pub(crate)")]
@@ -505,7 +589,10 @@ impl JmapMcpService {
 
     /// Account summary derived from the cached JMAP session.
     #[tool(
-        description = "Return account info from the JMAP session: login email, account id, and server host.",
+        description = "Return account info from the JMAP session: login email, primary account \
+                       id, server host, and every account this login can access (its own and \
+                       any shared with it) with the account-level rights and each mailbox's \
+                       `myRights` for this login.",
         annotations(
             title = "Get account info",
             read_only_hint = true,
@@ -537,12 +624,33 @@ impl JmapMcpService {
                 })?;
             // Derive the server host from the session apiUrl, when parseable.
             let server = host_of(&session.api_url);
+            let mut accounts = Vec::new();
+            for account in account_summaries(&session) {
+                let (mailboxes, mailboxes_error) = if account.mail {
+                    match self
+                        .mailbox_rights(&token.header_value(), &account.account_id)
+                        .await
+                    {
+                        Ok(list) => (Some(list), None),
+                        Err(e) if mailbox_listing_refused(&e) => (None, Some(e.to_string())),
+                        Err(e) => return Err(map_jmap_err(e)),
+                    }
+                } else {
+                    (None, None)
+                };
+                accounts.push(AccountRights {
+                    account,
+                    mailboxes,
+                    mailboxes_error,
+                });
+            }
             structured_result(&AccountInfoResult {
                 email: session.username,
                 account_id,
                 server,
                 quota_used_bytes: None,
                 quota_max_bytes: None,
+                accounts,
             })
         }
         .instrument(span.clone())

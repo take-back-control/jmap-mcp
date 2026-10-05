@@ -923,6 +923,9 @@ async fn query_email_ids_is_advertised_read_only_with_a_closed_schema() {
     assert_eq!(
         properties,
         vec![
+            // Selects whose mailbox is enumerated, never widens the query:
+            // the account is part of the fingerprint a checkpoint binds to.
+            "account_id",
             "expected_query_fingerprint",
             "expected_query_state",
             "limit",

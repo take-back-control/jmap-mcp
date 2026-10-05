@@ -11,6 +11,11 @@ use super::*;
 pub struct MarkSeenParams {
     /// JMAP Email ids to update.
     pub email_ids: Vec<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -27,6 +32,11 @@ pub struct FlagParams {
     pub email_ids: Vec<String>,
     /// Flag name: `flagged`, `answered`, `forwarded`, or a raw IMAP keyword.
     pub flag: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -44,6 +54,11 @@ pub struct KeywordParams {
     pub email_ids: Vec<String>,
     /// Raw JMAP keyword to set or clear (e.g. `$flagged`, `$seen`, `custom`).
     pub keyword: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -61,6 +76,11 @@ pub struct MoveParams {
     pub email_ids: Vec<String>,
     /// JMAP Mailbox id the emails should belong to (sole membership).
     pub target_mailbox_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -105,10 +125,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let updated = self
                 .email_set_update(
                     &token.header_value(),
@@ -154,10 +176,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let updated = self
                 .email_set_update(
                     &token.header_value(),
@@ -205,10 +229,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let kw = flag_keyword(&params.flag);
             let patch = json!({ format!("keywords/{kw}"): true });
             let updated = self
@@ -259,10 +285,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let kw = flag_keyword(&params.flag);
             let patch = json!({ format!("keywords/{kw}"): Value::Null });
             let updated = self
@@ -312,10 +340,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let kw = &params.keyword;
             let patch = json!({ format!("keywords/{kw}"): true });
             let updated = self
@@ -365,10 +395,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let kw = &params.keyword;
             let patch = json!({ format!("keywords/{kw}"): Value::Null });
             let updated = self
@@ -420,10 +452,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let patch = json!({ "mailboxIds": { params.target_mailbox_id.clone(): true } });
             let moved = self
                 .email_set_update(
@@ -481,10 +515,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
             let tgt = &params.target_mailbox_id;
             let patch = json!({ format!("mailboxIds/{tgt}"): true });
             let copied = self

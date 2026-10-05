@@ -580,6 +580,25 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   whose value changed. Mutation-checked: dropping the sort now reds 27 tests
   where it previously redded none.
 
+- **Shared accounts: the session's `accounts` map is the only grant, and
+  absence never grants.** An explicit `account_id` must be listed there;
+  `isReadOnly` missing counts as read-only. `account_id: None` resolves to the
+  primary account exactly as before. Two consequences that look like bugs:
+  the session is cached for an hour, so a share granted just now may be
+  invisible until then; and the account-level check is a pre-flight only, so
+  a mailbox ACL refusal arrives as Stalwart's `notUpdated`/`notCreated`. The
+  per-tool table test in `src/delegate_tests.rs` exists because a mutation
+  dropping `account_id` from one handler's call site (`set_subscription`)
+  redded nothing until it did; add new tools to it.
+- **`on_behalf_of` falls back only on a *refused* identity lookup**
+  (`forbidden`, `accountNotFound`, unsupported method/capability). Any other
+  failure stops the send. A fallback is never `From:` the principal: it is
+  `From:` the caller with `Reply-To:` the principal, stated in the result.
+  Unverified as of 2026-10-05: how Stalwart populates `accounts` and
+  `myRights` for a sharee, and whether it accepts a submission `From:` the
+  sharing principal with `Sender:` the sharee. The tests use a synthetic
+  backend; no live mailbox was read or written.
+
 ## Where fleet facts live
 
 - **Which sessions mount this server is answered by

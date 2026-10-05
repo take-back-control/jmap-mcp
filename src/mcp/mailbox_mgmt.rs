@@ -13,6 +13,11 @@ pub struct CreateMailboxParams {
     /// Optional parent mailbox id to nest under. Omit for a top-level folder.
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -29,6 +34,11 @@ pub struct RenameMailboxParams {
     pub mailbox_id: String,
     /// New display name for the mailbox.
     pub new_name: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -43,6 +53,11 @@ pub struct RenameMailboxResult {
 pub struct DeleteMailboxParams {
     /// JMAP Mailbox id to delete (from `list_mailboxes`).
     pub mailbox_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -56,6 +71,11 @@ pub struct DeleteMailboxResult {
 pub struct SubscribeMailboxParams {
     /// JMAP Mailbox id to (un)subscribe (from `list_mailboxes`).
     pub mailbox_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -90,10 +110,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
 
             let mut create = json!({ "name": params.name });
             if let Some(parent) = &params.parent_id {
@@ -163,10 +185,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
 
             let resps = self
                 .jmap
@@ -240,10 +264,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
 
             let resps = self
                 .jmap
@@ -311,8 +337,14 @@ impl JmapMcpService {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<SubscribeMailboxParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-        self.set_subscription(ctx, params.mailbox_id, true, "subscribe_mailbox")
-            .await
+        self.set_subscription(
+            ctx,
+            params.mailbox_id,
+            params.account_id,
+            true,
+            "subscribe_mailbox",
+        )
+        .await
     }
 
     /// Unsubscribe from a mailbox (folder).
@@ -331,8 +363,14 @@ impl JmapMcpService {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<SubscribeMailboxParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-        self.set_subscription(ctx, params.mailbox_id, false, "unsubscribe_mailbox")
-            .await
+        self.set_subscription(
+            ctx,
+            params.mailbox_id,
+            params.account_id,
+            false,
+            "unsubscribe_mailbox",
+        )
+        .await
     }
 }
 
@@ -343,6 +381,7 @@ impl JmapMcpService {
         &self,
         ctx: RequestContext<RoleServer>,
         mailbox_id: String,
+        account_id: Option<String>,
         subscribe: bool,
         tool: &'static str,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
@@ -355,10 +394,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    account_id.as_deref(),
+                    AccountAccess::Write,
+                )
+                .await?;
 
             let resps = self
                 .jmap

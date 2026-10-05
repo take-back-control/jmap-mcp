@@ -88,12 +88,19 @@ async fn fetch_capped(
 
 // ----- parameter + result types -----
 
+// The field names are the tool's wire arguments; every one is an id.
+#[allow(clippy::struct_field_names)]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DownloadAttachmentParams {
     /// JMAP Email id that owns the attachment.
     pub email_id: String,
     /// The attachment's JMAP `blobId` (from `read_email` / `list_attachments`).
     pub attachment_id: String,
+    /// Account to act on: an `account_id` from `whoami`'s `accounts`, such
+    /// as a mailbox another user has shared with you. Omit it for your own
+    /// primary account.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -182,10 +189,12 @@ impl JmapMcpService {
             self.rate_limit_check(&ctx, Category::Read)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
+                .resolve_account(
+                    &token.header_value(),
+                    params.account_id.as_deref(),
+                    AccountAccess::Read,
+                )
+                .await?;
             let resps = self
                 .jmap
                 .call(
@@ -252,6 +261,7 @@ impl JmapMcpService {
                 .jmap
                 .download_blob(
                     &token.header_value(),
+                    &account_id,
                     &params.attachment_id,
                     &content_type,
                     &raw_filename,
