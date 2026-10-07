@@ -15,6 +15,11 @@ All notable changes are recorded here. The project uses semantic version tags.
   never touched, and rmcp's 30-minute keep-alive still ends idle ones.
 - Raise the session cap from 256 to 2048.
 
+### Security
+
+- rmcp 1.8 -> 2.2 for GHSA-9pj6-vhgr-3mwh (streamable-HTTP session-table
+  leak), GHSA-33f5-2c5q-wgwj, GHSA-9g45-5xwm-f3wc and GHSA-c9xm-49cp-xcr9.
+
 ## 0.2.14 — 2026-08-20
 
 ### Fixed
