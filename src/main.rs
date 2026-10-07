@@ -152,7 +152,7 @@ fn build_router(
                 Arc::clone(&extra_from_addresses),
             ))
         },
-        Arc::new(session::CappedSessionManager::new()),
+        session::CappedSessionManager::start(),
         StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts),
     );
 
