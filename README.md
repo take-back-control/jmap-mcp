@@ -178,9 +178,13 @@ curl http://127.0.0.1:3000/health
 The image is published to:
 
 ```text
-ghcr.io/jlxq0/jmap-mcp:0.2.14
-forge.oddie.app/jlxq0/jmap-mcp:v0.2.14
+ghcr.io/jlxq0/jmap-mcp:0.2.24
+forge.oddie.app/jlxq0/jmap-mcp:v0.2.24
 ```
+
+The Forge image is built first. The GHCR image is built by the GitHub mirror
+and appears only once that mirror has synced the tag, so check its tag list
+before pinning a GHCR version.
 
 > **`linux/amd64` only.** No `arm64` variant is published, so on Apple Silicon,
 > AWS Graviton, or any other ARM host `docker pull` fails with
@@ -188,14 +192,14 @@ forge.oddie.app/jlxq0/jmap-mcp:v0.2.14
 > `--platform linux/amd64` to run it there under emulation:
 >
 > ```sh
-> docker pull --platform linux/amd64 ghcr.io/jlxq0/jmap-mcp:0.2.14
+> docker pull --platform linux/amd64 ghcr.io/jlxq0/jmap-mcp:0.2.24
 > ```
 
 For a direct container invocation:
 
 ```sh
 docker run --rm -p 3000:3000 --env-file .env \
-  ghcr.io/jlxq0/jmap-mcp:0.2.14
+  ghcr.io/jlxq0/jmap-mcp:0.2.24
 ```
 
 Expose port 3000 through HTTPS and configure the MCP client with:
@@ -207,7 +211,7 @@ https://jmap-mcp.your-domain.example/mcp
 `GET /health` is public and returns the running package version:
 
 ```json
-{"status":"healthy","version":"0.2.14"}
+{"status":"healthy","version":"0.2.24"}
 ```
 
 ## Logto and Stalwart setup

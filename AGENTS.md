@@ -478,6 +478,10 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   the application tests do not reproduce the upstream TLS exploit.
   Inspect the entire lock diff: this update also re-resolved `tempfile`'s
   unrelated `getrandom` edge; retaining the original edge passes `--locked`.
+  It recurred in 0.2.24: `cargo update -p rustls …` moved the same
+  `getrandom` edge again, and `cargo update -p tokio` moved the `windows-sys`
+  edges of `errno`, `quinn-udp`, `rustix` and `tempfile`. Expect it on every
+  targeted update, not once.
   CI runs `cargo deny check bans licenses sources`, not its advisory checks;
   bare `cargo audit` permits the existing chacha20 yanked warning. Report
   that warning explicitly, without treating it as a new waiver or suppressing

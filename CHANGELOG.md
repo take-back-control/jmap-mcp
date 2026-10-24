@@ -2,6 +2,34 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## 0.2.24 — 2026-10-24
+
+### Security
+
+- rustls 0.23.45 -> 0.23.46 for RUSTSEC-2026-0346, -0347, -0348 and -0349.
+- rustls-webpki 0.103.14 -> 0.103.16 for RUSTSEC-2026-0382 (distrusted
+  intermediates could be accepted), and webpki-roots 1.0.9 -> 1.0.11 for
+  RUSTSEC-2026-0381. Both sit on every outbound TLS connection: Stalwart,
+  Logto and SSRF-guarded URL fetches.
+- tokio 1.53.1 -> 1.53.3 for the unsound `AsyncFd` constructors
+  (RUSTSEC-2026-0386). This server never calls them. 1.53.3 is the smallest
+  patched release; 1.54 would also bring a timer rework and new panics, and a
+  panic aborts this process.
+- quinn-proto 0.11.17 -> 0.11.19 for RUSTSEC-2026-0338, -0340 and -0343. It is
+  in the lockfile only and is not compiled into the binary.
+
+### CI
+
+- Re-pinned `dtolnay/rust-toolchain` to a `master` commit. The previous pin
+  sat on upstream's force-pushed `stable` branch, so after the Forge mirror
+  synced, no ref reached it and every `CI / cargo` run failed before its first
+  step.
+
+### Documentation
+
+- Updated README, `compose.yaml` and SECURITY.md, which still named 0.2.14 as
+  the current image and the only supported version.
+
 ## 0.2.23 — 2026-10-07
 
 ### Fixed
