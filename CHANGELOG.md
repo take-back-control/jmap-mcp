@@ -18,6 +18,13 @@ All notable changes are recorded here. The project uses semantic version tags.
 - quinn-proto 0.11.17 -> 0.11.19 for RUSTSEC-2026-0338, -0340 and -0343. It is
   in the lockfile only and is not compiled into the binary.
 
+### CI
+
+- Re-pinned `dtolnay/rust-toolchain` to a `master` commit. The previous pin
+  sat on upstream's force-pushed `stable` branch, so after the Forge mirror
+  synced, no ref reached it and every `CI / cargo` run failed before its first
+  step.
+
 ### Documentation
 
 - Updated README, `compose.yaml` and SECURITY.md, which still named 0.2.14 as
