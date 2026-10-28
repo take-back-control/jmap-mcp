@@ -1,5 +1,6 @@
 //! Compose-group tools: send with attachments, reply, forward, save/update
-//! drafts. All are writes (not idempotent, not destructive). They mirror the
+//! drafts. Writes are not idempotent; draft replacement moves the old copy to
+//! Trash. Submission tools mirror the
 //! `send_email` pattern from the parent module: resolve Drafts/Sent via
 //! `all_mailboxes` + `role_mailbox`, resolve the sending identity, create a
 //! draft with `Email/set`, then submit with `EmailSubmission/set` chaining the
@@ -9,6 +10,8 @@
 use super::*;
 
 use base64::Engine as _;
+
+mod drafts;
 
 // ----- parameter + result types -----
 
@@ -93,6 +96,7 @@ pub struct ForwardEmailResult {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SaveDraftParams {
     /// From address (must be one of the caller's identities).
     pub from: String,
@@ -110,12 +114,21 @@ pub struct SaveDraftParams {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct SaveDraftResult {
     pub email_id: String,
+    /// Account-wide Email state at verified readback.
+    pub state: String,
+    /// Revision of this draft, including its immutable content and mailbox/keyword state.
+    pub revision: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateDraftParams {
-    /// JMAP Email id of the draft to update.
+    /// JMAP Email id of the owned draft to replace.
     pub email_id: String,
+    /// Exact account Email state returned by `save_draft` or `get_draft_version`.
+    pub expected_state: String,
+    /// Exact draft revision retained from its last accepted generation. Never adopt human edits automatically.
+    pub expected_revision: String,
     /// New from address (must be one of the caller's identities).
     #[serde(default)]
     pub from: Option<String>,
@@ -132,6 +145,17 @@ pub struct UpdateDraftParams {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct UpdateDraftResult {
+    /// The replacement has a NEW Email id: JMAP content is immutable.
+    pub email_id: String,
+    /// Original retained in Trash; never permanently deleted by this tool.
+    pub previous_email_id: String,
+    pub state: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftVersionParams {
     pub email_id: String,
 }
 
@@ -619,66 +643,14 @@ impl JmapMcpService {
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-            let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
-            let mailboxes = self
-                .all_mailboxes(&token.header_value(), &account_id)
-                .await?;
-            let drafts = Self::role_mailbox(&mailboxes, "drafts")
-                .ok_or_else(|| ErrorData::internal_error("no Drafts mailbox found", None))?;
-
-            let to_addrs: Vec<Value> = params.to.iter().map(|e| json!({ "email": e })).collect();
-
-            // Validate the From exactly as `update_draft` and the send paths
-            // do. Writing `params.from` through unchecked let a draft be
-            // composed from a shared role address, or from an address this
-            // mailbox does not own at all — and a draft is one click away from
-            // being sent by a human in a mail client.
             let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
-            let from = self
-                .resolve_submission_identity(
-                    &token.header_value(),
-                    &account_id,
-                    Some(&params.from),
-                    &[],
-                    session_email.as_deref(),
-                )
-                .await?;
-
-            let mut email_obj = json!({
-                "mailboxIds": { drafts: true },
-                "keywords": { "$draft": true, "$seen": true },
-                "from": [ from.header() ],
-                "to": to_addrs,
-                "subject": params.subject,
-                "bodyValues": { "b": { "value": params.body, "isTruncated": false } },
-                "textBody": [ { "partId": "b", "type": "text/plain" } ]
-            });
-            if let Some(irt) = &params.in_reply_to {
-                email_obj["inReplyTo"] = json!([irt]);
-            }
-
-            let resps = self
-                .jmap
-                .call(
-                    &token.header_value(),
-                    &[CAP_CORE, CAP_MAIL],
-                    vec![(
-                        "Email/set",
-                        json!({ "accountId": account_id, "create": { "draft": email_obj } }),
-                        "e",
-                    )],
-                )
-                .await
-                .map_err(map_jmap_err)?;
-
-            let email_id = created_id(&resps, "Email/set", "draft")
-                .ok_or_else(|| email_set_failure(&resps))?;
-
-            structured_result(&SaveDraftResult { email_id })
+            drafts::save(
+                self,
+                &token.header_value(),
+                params,
+                session_email.as_deref(),
+            )
+            .await
         }
         .instrument(span.clone())
         .await;
@@ -690,12 +662,16 @@ impl JmapMcpService {
 
     /// Update selected fields of an existing draft.
     #[tool(
-        description = "Update an existing draft by id, changing only the provided fields \
-                       (from, to, subject, body).",
+        description = "Replace an owned plain-text draft using required expected_state and expected_revision. \
+                       Refuses stale, sent, moved, HTML, attachment or unsupported-header drafts. \
+                       Returns a NEW email_id; after verified readback, retains the old draft in Trash. \
+                       Never sends. retry_safe:false permanently consumes that generation: record any replacement_email_id, \
+                       reconcile manually, and never refresh its state to retry. \
+                       Ownership does not prove an agent authored the draft. Serialize all updates per draft generation.",
         annotations(
             title = "Update draft",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false
         )
     )]
@@ -713,97 +689,14 @@ impl JmapMcpService {
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Write)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-            let account_id = self
-                .jmap
-                .account_id(&token.header_value())
-                .await
-                .map_err(map_jmap_err)?;
-
-            let mut patch = serde_json::Map::new();
-            if let Some(from) = &params.from {
-                // Validate against the caller's identities before patching:
-                // an unowned From here would otherwise sit in the draft and
-                // only fail later at submission, or worse, go out as-is.
-                let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
-                let from = self
-                    .resolve_submission_identity(
-                        &token.header_value(),
-                        &account_id,
-                        Some(from),
-                        &[],
-                        session_email.as_deref(),
-                    )
-                    .await?;
-                patch.insert("from".to_owned(), json!([from.header()]));
-            }
-            if let Some(to) = &params.to {
-                let to_addrs: Vec<Value> = to.iter().map(|e| json!({ "email": e })).collect();
-                patch.insert("to".to_owned(), Value::Array(to_addrs));
-            }
-            if let Some(subject) = &params.subject {
-                patch.insert("subject".to_owned(), Value::String(subject.clone()));
-            }
-            if let Some(body) = &params.body {
-                patch.insert(
-                    "bodyValues".to_owned(),
-                    json!({ "b": { "value": body, "isTruncated": false } }),
-                );
-                patch.insert(
-                    "textBody".to_owned(),
-                    json!([ { "partId": "b", "type": "text/plain" } ]),
-                );
-            }
-            if patch.is_empty() {
-                return Err(ErrorData::invalid_params(
-                    "no fields to update; provide at least one of from/to/subject/body",
-                    None,
-                ));
-            }
-
-            let resps = self
-                .jmap
-                .call(
-                    &token.header_value(),
-                    &[CAP_CORE, CAP_MAIL],
-                    vec![(
-                        "Email/set",
-                        json!({
-                            "accountId": account_id,
-                            "update": { params.email_id.clone(): Value::Object(patch) }
-                        }),
-                        "e",
-                    )],
-                )
-                .await
-                .map_err(map_jmap_err)?;
-
-            let updated = resps
-                .iter()
-                .find(|(n, _, _)| n == "Email/set")
-                .and_then(|(_, p, _)| {
-                    p.get("updated")
-                        .and_then(Value::as_object)
-                        .map(|o| o.contains_key(&params.email_id))
-                })
-                .unwrap_or(false);
-            if !updated {
-                let reason = resps
-                    .iter()
-                    .find(|(n, _, _)| n == "Email/set")
-                    .and_then(|(_, p, _)| p.get("notUpdated"))
-                    .map_or_else(
-                        || "Email/set updated no draft".to_owned(),
-                        std::string::ToString::to_string,
-                    );
-                return Err(ErrorData::invalid_params(
-                    format!("update_draft failed: {reason}"),
-                    None,
-                ));
-            }
-
-            structured_result(&UpdateDraftResult {
-                email_id: params.email_id.clone(),
-            })
+            let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
+            drafts::replace(
+                self,
+                &token.header_value(),
+                params,
+                session_email.as_deref(),
+            )
+            .await
         }
         .instrument(span.clone())
         .await;
@@ -811,6 +704,54 @@ impl JmapMcpService {
         self.spawn_audit(&ctx, "update_draft", Some(eid.clone()), &result);
         emit_tool_audit(
             "update_draft",
+            &user,
+            Some(&eid),
+            started,
+            None,
+            &span,
+            &result,
+        );
+        result
+    }
+    #[tool(
+        description = "Read an owned draft's account state and content/metadata revision without returning its body. \
+                       This permits any owned draft, not only agent-authored drafts. Automation must retain \
+                       its own created IDs and generation revision; a changed revision requires human review. \
+                       Never use refreshed state to retry a generation consumed by retry_safe:false.",
+        annotations(
+            title = "Get draft version",
+            read_only_hint = true,
+            idempotent_hint = true
+        )
+    )]
+    async fn get_draft_version(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<DraftVersionParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let started = Instant::now();
+        let user = identity_from_ctx(&ctx)
+            .and_then(|i| i.email)
+            .unwrap_or_default();
+        let eid = params.email_id.clone();
+        let span = make_tool_span("get_draft_version", &user, Some(&eid));
+        let mut result = async {
+            self.rate_limit_check(&ctx, Category::Read)?;
+            let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
+            let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
+            drafts::version(
+                self,
+                &token.header_value(),
+                &params.email_id,
+                session_email.as_deref(),
+            )
+            .await
+        }
+        .instrument(span.clone())
+        .await;
+        self.react_to_auth_expiry(&ctx, &mut result).await;
+        emit_tool_audit(
+            "get_draft_version",
             &user,
             Some(&eid),
             started,

@@ -11,6 +11,8 @@ mod audit_mailbox;
 mod auth;
 mod config;
 mod content_sandbox;
+#[cfg(test)]
+mod draft_tests;
 mod jmap_client;
 mod last_used;
 mod logto_oidc;

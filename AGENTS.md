@@ -6,6 +6,32 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 
 ## Known Pitfalls
 
+- **2026-10-29: JMAP draft content is immutable, and a successful create is
+  not a successful replacement.** RFC 8621 permits only mailbox/keyword
+  updates on an existing Email. Replacing a draft needs a new Email, readback
+  of both copies and an account-state precondition before retiring the old
+  copy. Keep the original recoverable in Trash; never destroy it as cleanup.
+  A transport failure may follow a committed write, so return the known IDs
+  and an explicit unsafe-to-retry outcome. Require the saved generation
+  revision as well as state: refreshing state alone must not authorize a
+  human edit. `src/draft_tests.rs` drives real MCP handlers against a stateful
+  backend that rejects immutable updates and injects races/failures at each
+  step. These tests do not establish live Stalwart acceptance. Verify with
+  `cargo +1.93.0 test --all-features --locked draft_tests` before the full gate.
+  Account ownership is not proof of agent authorship; workflow ID ownership
+  remains a separate requirement. Do not add send grants to make drafts work.
+  Per RFC 8621 §4.1.4, `htmlBody` may repeat the same `text/plain` part as
+  `textBody`; inspect type and part identity, not just list emptiness. This was
+  confirmed by a sanitized live metadata read on 2026-10-29. Added spam keywords
+  on creation are retained; replacement must preserve the exact prior keywords.
+  `retry_safe: false` permanently consumes a workflow generation, including
+  after audit-mailbox state races; a refreshed state must not authorize replay.
+  Reject blank From before the general identity resolver (which otherwise
+  falls back to the session owner). Normalize CRLF body input to LF before
+  creating: RFC 8621 requires LF in `bodyValues` readback. Verify the intended
+  test count when sharing a Cargo target directory across same-name worktrees;
+  use isolated targets or refresh this package's artifacts before switching.
+
 - Pagination's unknown-total terminal page assumes the backend echoes the
   requested position. Other empty-page positions fail closed unless they are
   an exact clamp to a known total for a request already at/past that total.

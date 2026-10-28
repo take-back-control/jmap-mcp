@@ -7,6 +7,17 @@ All notable changes are recorded here. The project uses semantic version tags.
 - Upgrade `sha2` to 0.11.1, `digest` to 0.11.3 and `block-buffer` to the
   patched 0.12.1 release for GHSA-qwgh-2vcv-g2f7. Keep Rust 1.93.0 and all
   advisory gates; fixed legacy token-hash vectors guard output compatibility.
+- Draft schemas now reject unknown fields, including `save_draft`; callers must
+  pass only declared arguments. `update_draft` is marked destructive because it
+  moves the original to Trash. Auth errors retain staged draft recovery details.
+
+- Require account state and generation revision when replacing a draft. Create
+  and verify a new Email, then conditionally retain the original in Trash;
+  never attempt to update immutable content or silently retry uncertain writes.
+- Return verified draft state/revision from `save_draft`; add read-only
+  `get_draft_version`. Refuse unsupported rich content rather than lose it.
+  Existing `update_draft` clients must pass both preconditions and adopt the
+  returned new Email ID. No send permission, credential or deployment changes.
 
 ## 0.2.24 — 2026-10-24
 
