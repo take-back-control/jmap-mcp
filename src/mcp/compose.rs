@@ -98,15 +98,15 @@ pub struct ForwardEmailResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveDraftParams {
-    /// From address (must be one of the caller's identities).
+    /// Bare From email address owned by the caller; no whitespace or display-name form.
     pub from: String,
-    /// Recipient email addresses.
+    /// Bare recipient email addresses; no display names or groups.
     pub to: Vec<String>,
-    /// Email subject line.
+    /// Single-line subject without controls; leading spaces are stripped.
     pub subject: String,
-    /// Plain-text body.
+    /// Plain-text body up to 512 KiB after CRLF-to-LF normalization; LF/tab are the only controls accepted.
     pub body: String,
-    /// Optional Message-ID this draft is in reply to (sets In-Reply-To).
+    /// Optional single reply Message-ID; surrounding angle brackets are removed.
     #[serde(default)]
     pub in_reply_to: Option<String>,
 }
@@ -129,16 +129,16 @@ pub struct UpdateDraftParams {
     pub expected_state: String,
     /// Exact draft revision retained from its last accepted generation. Never adopt human edits automatically.
     pub expected_revision: String,
-    /// New from address (must be one of the caller's identities).
+    /// New bare From email address owned by the caller; no whitespace or display-name form.
     #[serde(default)]
     pub from: Option<String>,
-    /// New recipient email addresses (replaces the existing list).
+    /// New bare recipient email addresses (replaces the list); no display names or groups.
     #[serde(default)]
     pub to: Option<Vec<String>>,
-    /// New subject line.
+    /// New single-line subject without controls; leading spaces are stripped.
     #[serde(default)]
     pub subject: Option<String>,
-    /// New plain-text body.
+    /// New plain-text body up to 512 KiB after CRLF-to-LF normalization; LF/tab are the only controls accepted.
     #[serde(default)]
     pub body: Option<String>,
 }
@@ -622,7 +622,7 @@ impl JmapMcpService {
 
     /// Save a plain-text email as a draft (no submission).
     #[tool(
-        description = "Save a plain-text email as a draft in the Drafts mailbox. Does not send.",
+        description = "Save a plain-text draft with bare addresses; never send. Returns verified email_id, state and revision. CRLF body lines normalize to LF. A partial/unknown outcome carries retry_safe:false: record any known draft ID and reconcile manually, never blindly create another.",
         annotations(
             title = "Save draft",
             read_only_hint = false,
@@ -660,7 +660,7 @@ impl JmapMcpService {
         result
     }
 
-    /// Update selected fields of an existing draft.
+    /// Replace selected fields of an owned draft and retain the original in Trash.
     #[tool(
         description = "Replace an owned plain-text draft using required expected_state and expected_revision. \
                        Refuses stale, sent, moved, HTML, attachment or unsupported-header drafts. \
