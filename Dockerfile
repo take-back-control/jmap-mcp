@@ -28,7 +28,9 @@ RUN cargo build --release --locked
 
 # Distroless runtime: no shell, no apt. `cc` variant ships glibc + ca-certs,
 # which we need for HTTPS to Logto (JWKS) and Stalwart (JMAP).
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:adcd20c7b4c988b73cbfbddb26d2eee574571e6d7c9ffea29b3821e0690efb77
+# Debian 13 carries the patched OpenSSL package; the current Debian 12
+# distroless tag still contains CVE-2026-84782. Keep the final image scan gate.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:3ee00291cf386ec52a552e6a858d555debd74776eb4bfa53fa3df2cd6677515e
 
 # Release workflows always pass the tag's version. This default is a
 # deliberate placeholder: a stale real version would silently mislabel

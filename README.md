@@ -247,16 +247,19 @@ docker compose up -d
 curl http://127.0.0.1:3000/health
 ```
 
-The image is published to:
+The release pipeline publishes to:
 
 ```text
-ghcr.io/jlxq0/jmap-mcp:0.3.0
-forge.oddie.app/jlxq0/jmap-mcp:v0.3.0
+forge.oddie.app/jlxq0/jmap-mcp:v0.3.1
 ```
 
-The Forge image is built first. The GHCR image is built by the GitHub mirror
-and appears only once that mirror has synced the tag, so check its tag list
-before pinning a GHCR version.
+Require successful tag CI, final-image vulnerability scanning and the immutable
+index digest before deploying. The image is published before its final scan, so
+registry presence alone is not a passing gate (0.3.0 failed that scan).
+
+As of 2026-10-29 the Forge push-mirror list is empty. The GitHub release workflow
+is retained, but GHCR publishing and keyless signing are not available by inference:
+verify a real mirrored tag and successful GitHub release before using GHCR.
 
 > **`linux/amd64` only.** No `arm64` variant is published, so on Apple Silicon,
 > AWS Graviton, or any other ARM host `docker pull` fails with
@@ -264,14 +267,14 @@ before pinning a GHCR version.
 > `--platform linux/amd64` to run it there under emulation:
 >
 > ```sh
-> docker pull --platform linux/amd64 ghcr.io/jlxq0/jmap-mcp:0.3.0
+> docker pull --platform linux/amd64 forge.oddie.app/jlxq0/jmap-mcp:v0.3.1
 > ```
 
 For a direct container invocation:
 
 ```sh
 docker run --rm -p 3000:3000 --env-file .env \
-  ghcr.io/jlxq0/jmap-mcp:0.3.0
+  forge.oddie.app/jlxq0/jmap-mcp:v0.3.1
 ```
 
 Expose port 3000 through HTTPS and configure the MCP client with:
@@ -283,7 +286,7 @@ https://jmap-mcp.your-domain.example/mcp
 `GET /health` is public and returns the running package version:
 
 ```json
-{"status":"healthy","version":"0.3.0"}
+{"status":"healthy","version":"0.3.1"}
 ```
 
 ## Logto and Stalwart setup

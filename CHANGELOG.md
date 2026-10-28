@@ -2,6 +2,17 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## 0.3.1 — 2026-10-29
+
+- Pin the official nonroot Debian 13 distroless runtime carrying fixed
+  `libssl3t64` 3.5.7-1~deb13u3 for CVE-2026-84782. Keep the Rust 1.93
+  build, application source, dependency lock and mandatory final-image scan.
+- Do not promote 0.3.0: its tag build published an image before the final scan
+  rejected the old runtime OpenSSL package. A published tag alone is not a
+  successful release gate.
+- Document Forge as the active release registry. No Forge push mirror is
+  configured as of 2026-10-29; GHCR publishing/signing is not inferred.
+
 ## 0.3.0 — 2026-10-29
 
 - Upgrade `sha2` to 0.11.1, `digest` to 0.11.3 and `block-buffer` to the
