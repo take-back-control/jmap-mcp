@@ -667,7 +667,7 @@ impl JmapMcpService {
                        Returns a NEW email_id; after verified readback, retains the old draft in Trash. \
                        Never sends. retry_safe:false permanently consumes that generation: record any replacement_email_id, \
                        reconcile manually, and never refresh its state to retry. \
-                       Ownership does not prove an agent authored the draft.",
+                       Ownership does not prove an agent authored the draft. Serialize all updates per draft generation.",
         annotations(
             title = "Update draft",
             read_only_hint = false,

@@ -44,6 +44,8 @@ enum Fault {
     NoTrash,
     NativePlainShape,
     ReadbackMovedNew,
+    ReadbackAddedKeyword,
+    DeleteOldAfterCreate,
 }
 struct MailboxData {
     emails: BTreeMap<String, Value>,
@@ -161,6 +163,13 @@ impl Respond for Backend {
                     if s.creates > 0 {
                         match s.fault {
                             Fault::AuthReadback => return ResponseTemplate::new(401),
+                            Fault::ReadbackAddedKeyword => {
+                                s.emails.get_mut("new-1").unwrap()["keywords"]["$notjunk"] =
+                                    json!(true);
+                            }
+                            Fault::DeleteOldAfterCreate => {
+                                s.emails.remove("old");
+                            }
                             Fault::ReadbackMovedNew => {
                                 s.emails.get_mut("new-1").unwrap()["mailboxIds"] =
                                     json!({"trash":true});
@@ -789,6 +798,7 @@ async fn replacement_must_keep_draft_keywords_and_date_before_original_is_retire
     for fault in [
         Fault::ReadbackLostDraft,
         Fault::ReadbackMovedNew,
+        Fault::ReadbackAddedKeyword,
         Fault::ReadbackLostKeyword,
         Fault::ReadbackChangedDate,
     ] {
@@ -861,4 +871,20 @@ async fn html_fallback_must_be_the_same_plain_part() {
         failed(&replace(&s, &v).await);
         b.assert_no_writes();
     }
+}
+
+#[tokio::test]
+async fn client_destroy_and_recreate_of_original_after_creation_refuses_retirement() {
+    let (s, b) = setup(Fault::DeleteOldAfterCreate).await;
+    let v = version(&s).await;
+    let reply = replace(&s, &v).await;
+    failed(&reply);
+    assert_eq!(
+        reply["error"]["data"]["stage"],
+        "replacement_readback_failed"
+    );
+    assert_eq!(reply["error"]["data"]["retry_safe"], false);
+    assert_eq!(reply["error"]["data"]["replacement_email_id"], "new-1");
+    assert_eq!(b.0.lock().unwrap().retires, 0);
+    b.assert_never_sent_or_destroyed();
 }

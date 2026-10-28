@@ -75,7 +75,12 @@ Never automatically adopt a changed revision: that may be a human edit or send.
 The revision binds the account, Email ID, immutable blob, mailbox memberships
 and keywords. Ownership means **any draft owned by that account**; it does not
 prove an agent authored it. Autonomous clients must separately retain only IDs
-they created and the unchanged generation revision.
+they created and the unchanged generation revision. Serialize operations per
+owned draft generation: hold a workflow lock from the first version read through
+outcome recording. A concurrent caller must not refresh state while another
+replacement is in flight. Neither state nor revision is a server-side retry or
+lock ledger. The replacement receives a new `receivedAt` arrival time, which can
+change client sorting; `sentAt`/Date is preserved.
 
 Failures after creation or uncertain writes return an error with `stage`,
 `original_email_id`, `replacement_email_id` when known, and `retry_safe: false`.
