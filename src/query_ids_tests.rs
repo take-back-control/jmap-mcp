@@ -971,10 +971,11 @@ async fn query_email_ids_leaves_the_existing_catalogue_intact() {
     }
     assert_eq!(
         names.len(),
-        BASELINE_TOOLS.len() + 1,
-        "exactly one tool added, got: {names:?}"
+        BASELINE_TOOLS.len() + 2,
+        "only the query and draft-version tools extend the baseline, got: {names:?}"
     );
     assert!(names.contains("query_email_ids"));
+    assert!(names.contains("get_draft_version"));
 }
 
 /// Across a whole multi-page walk and a checkpointed continuation, the only

@@ -6,6 +6,21 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 
 ## Known Pitfalls
 
+- **2026-10-29: JMAP draft content is immutable, and a successful create is
+  not a successful replacement.** RFC 8621 permits only mailbox/keyword
+  updates on an existing Email. Replacing a draft needs a new Email, readback
+  of both copies and an account-state precondition before retiring the old
+  copy. Keep the original recoverable in Trash; never destroy it as cleanup.
+  A transport failure may follow a committed write, so return the known IDs
+  and an explicit unsafe-to-retry outcome. Require the saved generation
+  revision as well as state: refreshing state alone must not authorize a
+  human edit. `src/draft_tests.rs` drives real MCP handlers against a stateful
+  backend that rejects immutable updates and injects races/failures at each
+  step. These tests do not establish live Stalwart acceptance. Verify with
+  `cargo +1.93.0 test --all-features --locked draft_tests` before the full gate.
+  Account ownership is not proof of agent authorship; workflow ID ownership
+  remains a separate requirement. Do not add send grants to make drafts work.
+
 - Pagination's unknown-total terminal page assumes the backend echoes the
   requested position. Other empty-page positions fail closed unless they are
   an exact clamp to a known total for a request already at/past that total.

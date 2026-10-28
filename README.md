@@ -17,7 +17,7 @@ per-user database or persistent volume.
 
 ## Features
 
-The server exposes 48 tools with MCP read-only, destructive, and idempotency
+The server exposes 49 tools with MCP read-only, destructive, and idempotency
 annotations:
 
 - **Identity:** `whoami`, `get_identities`, `create_identity`
@@ -37,6 +37,51 @@ Sender-controlled bodies, subjects, snippets, addresses, structured headers,
 and attachment filenames are treated as untrusted. Returned bodies are wrapped
 in `<email:message trust="external">` delimiters, prompt-injection markers are
 escaped, and suspicious content is flagged.
+
+## Saving and replacing drafts safely
+
+`save_draft` creates a plain-text draft and verifies it before returning its
+`email_id`, account Email `state`, and draft `revision`. `get_draft_version`
+returns the current state/revision for an owned draft without returning content.
+Neither tool submits mail. Existing send tools are separate; clients implementing
+a draft-only workflow must not expose them.
+
+`update_draft` now **requires** `expected_state` and `expected_revision` as well
+as the old `email_id`. An old call without both preconditions fails closed.
+JMAP Email content is immutable ([RFC 8621 §4.1](https://www.rfc-editor.org/rfc/rfc8621.html#section-4.1)),
+so an update creates a replacement and returns a **new** `email_id`; it never
+patches the old subject, addresses or body. After verifying the replacement and
+unchanged original, it conditionally moves the original to Trash and verifies
+both again. It never permanently deletes either copy. Keep the returned new ID,
+state and revision for the next generation. Original copies in Trash remain
+subject to the mailbox's normal retention policy.
+
+Only an owned From address, `$draft: true` and exclusive Drafts membership are
+accepted. HTML, attachments, multipart bodies, truncated/undecodable bodies,
+unsupported or duplicate headers, and part metadata that cannot be preserved
+are refused before writing. The supported plain-text content, recipients,
+threading fields and keywords are retained; a replacement receives a new
+server-generated Message-ID. There is no new credential, privilege or server
+storage.
+
+The account state is an optimistic concurrency guard
+([RFC 8620 §5.3](https://www.rfc-editor.org/rfc/rfc8620.html#section-5.3)).
+Unrelated mail activity can change it too. A client may refresh the state only
+when the draft revision still equals the generation it previously accepted.
+Never automatically adopt a changed revision: that may be a human edit or send.
+The revision binds the account, Email ID, immutable blob, mailbox memberships
+and keywords. Ownership means **any draft owned by that account**; it does not
+prove an agent authored it. Autonomous clients must separately retain only IDs
+they created and the unchanged generation revision.
+
+Failures after creation or uncertain writes return an error with `stage`,
+`original_email_id`, `replacement_email_id` when known, and `retry_safe: false`.
+Inspect Drafts and Trash and reconcile the copies before any retry. A lost
+creation response can leave an additional draft whose ID is not yet known;
+there is no automatic retry or claim of atomic multi-step replacement. A
+concurrent edit after cleanup is reported as a conflict even though the old
+copy is safely in Trash. Live fixture acceptance remains a release gate; the
+source tests use a synthetic backend and never write production mail.
 
 ## Enumerating a mailbox with `query_email_ids`
 
