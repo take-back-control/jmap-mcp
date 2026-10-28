@@ -2,6 +2,12 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## Unreleased
+
+- Upgrade `sha2` to 0.11.1, `digest` to 0.11.3 and `block-buffer` to the
+  patched 0.12.1 release for GHSA-qwgh-2vcv-g2f7. Keep Rust 1.93.0 and all
+  advisory gates; fixed legacy token-hash vectors guard output compatibility.
+
 ## 0.2.24 — 2026-10-24
 
 ### Security

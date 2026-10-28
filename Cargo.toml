@@ -37,7 +37,7 @@ thiserror = "2.0"
 # and SSRF-guarded outbound URL fetches.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 # SHA-256 of access tokens for cache keys — never store the raw token as a key.
-sha2 = "0.10"
+sha2 = "0.11.1"
 # Constant-time scheme comparison in the bearer extractor.
 subtle = "2.6"
 # Random suffixes for JMAP method call ids / Message-ID generation.

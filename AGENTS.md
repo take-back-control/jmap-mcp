@@ -468,7 +468,14 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   The specimen: `clippy::naive_bytecount` rejected the first spelling of
   `xff_entry_count`. That lint fires on 1.93.0 and the 1.98.0 shim would have
   passed it straight to CI.
-- RustSec and GitHub's advisory database are not identical. Check both before tagging a public release; a passing `cargo audit` alone can miss GitHub-reviewed Rust advisories.
+- **2026-10-29: RustSec and GitHub's advisory databases are not identical.**
+  `cargo audit` passed while OSV blocked `block-buffer` 0.10.4 under
+  GHSA-qwgh-2vcv-g2f7. The released repair is `sha2` 0.11.1 → `digest`
+  0.11.3 → `block-buffer` 0.12.1, compatible with pinned Rust 1.93.0.
+  Qualify the whole chain with `cargo +1.93.0 tree --locked -i block-buffer`,
+  the full locked suite, fixed SHA-256 output vectors, and both RustSec/OSV
+  gates. The release abort-on-panic setting and possible non-reachability do
+  not waive the advisory. Keep the gate intact and inspect all lockfile edges.
 
 - **Application tests do not clear dependency advisories.** The transitive
   `rustls` 0.23.43 pin carried RUSTSEC-2026-0285 (TLS 1.3 handshake messages
