@@ -152,6 +152,21 @@ mod tests {
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
+    // Fixed pre-upgrade values, cross-checked with Python hashlib/OpenSSL.
+    // Protect persisted audit correlations/rate-limit IDs across crypto upgrades.
+    #[test]
+    fn token_hash_keeps_legacy_outputs_across_sha256_block_boundaries() {
+        assert_eq!(token_hash(""), "e3b0c44298fc1c14");
+        assert_eq!(token_hash("synthetic-bearer"), "8fc5a99ef24b6289");
+        assert_eq!(token_hash("Julian 🍵"), "75f4925b7eb9679f");
+        assert_eq!(token_hash(&"a".repeat(55)), "9f4390f8d30c2dd9");
+        assert_eq!(token_hash(&"a".repeat(56)), "b35439a4ac6f0948");
+        assert_eq!(token_hash(&"a".repeat(63)), "7d3e74a05d7db15b");
+        assert_eq!(token_hash(&"a".repeat(64)), "ffe054fe7ae0cb6d");
+        assert_eq!(token_hash(&"a".repeat(65)), "635361c48bb9eab1");
+        assert_eq!(token_hash(&"a".repeat(128)), "6836cf13bac400e9");
+    }
+
     #[test]
     fn is_safe_id_accepts_jmap_ids_and_emails() {
         assert!(is_safe_id("Mca12345"));
