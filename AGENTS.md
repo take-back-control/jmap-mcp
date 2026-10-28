@@ -643,8 +643,10 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 - Forgejo Actions (`.forgejo/workflows/ci.yml`) build and scan the
   `linux/amd64` image, attach SBOM/provenance attestations, and publish
   `forge.oddie.app/jlxq0/jmap-mcp:vX.Y.Z` for a matching version tag.
-- GitHub Actions (`.github/workflows/`) run equivalent public CI and publish a
-  keylessly signed `ghcr.io/jlxq0/jmap-mcp:X.Y.Z` image plus an SPDX SBOM.
+- GitHub Actions (`.github/workflows/`) define equivalent public CI and signed
+  GHCR publishing, but the push-mirror list is empty as of 2026-10-29. Treat
+  that path as unavailable until an actual synced tag and successful workflow
+  are verified. Forge CI and its image attestations are the active release path.
 - Live deployment is GitOps-managed by ArgoCD on **Fondue**, namespace
   `jmap-mcp`. The manifest is `clusters/fondue/jmap-mcp/deployment.yaml` in the
   `oddie-apps/platform` repository, and images are pinned by tag **and digest**. Never use `kubectl set image`;
