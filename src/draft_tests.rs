@@ -46,6 +46,7 @@ enum Fault {
     ReadbackMovedNew,
     ReadbackAddedKeyword,
     DeleteOldAfterCreate,
+    RfcNormalization,
 }
 struct MailboxData {
     emails: BTreeMap<String, Value>,
@@ -272,6 +273,26 @@ impl Respond for Backend {
                         );
                         for (key, value) in a["create"]["draft"].as_object().unwrap() {
                             created[key] = value.clone();
+                        }
+                        if s.fault == Fault::RfcNormalization {
+                            for part in created["bodyValues"].as_object_mut().unwrap().values_mut()
+                            {
+                                part["value"] =
+                                    json!(part["value"].as_str().unwrap().replace("\r\n", "\n"));
+                            }
+                            if created["subject"] == "" {
+                                created["subject"] = Value::Null;
+                            }
+                            if let Some(ids) = created["inReplyTo"].as_array_mut() {
+                                for id in ids {
+                                    *id = json!(
+                                        id.as_str()
+                                            .unwrap()
+                                            .trim_start_matches('<')
+                                            .trim_end_matches('>')
+                                    );
+                                }
+                            }
                         }
                         s.emails.insert(id.clone(), created);
                         s.state += 1;
@@ -887,4 +908,91 @@ async fn client_destroy_and_recreate_of_original_after_creation_refuses_retireme
     assert_eq!(reply["error"]["data"]["replacement_email_id"], "new-1");
     assert_eq!(b.0.lock().unwrap().retires, 0);
     b.assert_never_sent_or_destroyed();
+}
+
+#[tokio::test]
+async fn blank_original_from_never_falls_back_to_the_session_owner() {
+    for from in ["", " ", "\t", " lucy@lindner.earth "] {
+        let (s, b) = setup(Fault::None).await;
+        let mut v = version(&s).await;
+        b.mutate(|e| e["from"][0]["email"] = json!(from));
+        let read = call_tool(
+            harness_config(&s.uri()),
+            "get_draft_version",
+            json!({"email_id":"old"}),
+        )
+        .await;
+        failed(&read);
+        assert!(
+            read["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("owned From")
+        );
+        // A malformed backend field must fail even when state/revision match.
+        v["state"] = json!(b.0.lock().unwrap().state.to_string());
+        let update = replace(&s, &v).await;
+        failed(&update);
+        assert!(
+            update["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("owned From")
+        );
+        b.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn rfc_line_endings_empty_subject_and_bracketed_reply_id_are_normalized_before_create() {
+    let (s, b) = setup(Fault::RfcNormalization).await;
+    let reply=call_tool(harness_config(&s.uri()),"save_draft",json!({"from":"lucy@lindner.earth","to":["recipient@example.test"],"subject":"","body":"Hi 👋\r\nSecond line\r\n","in_reply_to":"<thread@example.test>"})).await;
+    data(&reply);
+    {
+        let state = b.0.lock().unwrap();
+        let create = &state
+            .requests
+            .iter()
+            .flat_map(|r| r["methodCalls"].as_array().unwrap())
+            .find(|c| c[1].get("create").is_some())
+            .unwrap()[1]["create"]["draft"];
+        assert_eq!(create["bodyValues"]["b"]["value"], "Hi 👋\nSecond line\n");
+        assert_eq!(create["inReplyTo"], json!(["thread@example.test"]));
+        drop(state);
+    }
+    let (s, b) = setup(Fault::RfcNormalization).await;
+    let v = version(&s).await;
+    let mut args = update_args(&v);
+    args["body"] = json!("one\r\ntwo");
+    args["subject"] = json!("  Updated");
+    data(&call_tool(harness_config(&s.uri()), "update_draft", args).await);
+    assert_eq!(
+        b.0.lock().unwrap().emails["new-1"]["bodyValues"]["b"]["value"],
+        "one\ntwo"
+    );
+    assert_eq!(b.0.lock().unwrap().emails["new-1"]["subject"], "Updated");
+}
+
+#[tokio::test]
+async fn invalid_caller_content_is_refused_before_any_email_is_created() {
+    for (key, value) in [
+        ("from", json!(" ")),
+        ("to", json!(["Name <recipient@example.test>"])),
+        ("subject", json!("line\r\nbreak")),
+        ("body", json!("lone\rcarriage")),
+        ("body", json!("nul\u{0}byte")),
+        ("in_reply_to", json!("<>")),
+    ] {
+        let (s, b) = setup(Fault::None).await;
+        let mut args = json!({"from":"lucy@lindner.earth","to":["recipient@example.test"],"subject":"Original","body":"Original body"});
+        args[key] = value.clone();
+        failed(&call_tool(harness_config(&s.uri()), "save_draft", args).await);
+        if key != "in_reply_to" {
+            let v = version(&s).await;
+            let mut args = update_args(&v);
+            args[key] = value;
+            failed(&call_tool(harness_config(&s.uri()), "update_draft", args).await);
+        }
+        b.assert_no_writes();
+    }
 }

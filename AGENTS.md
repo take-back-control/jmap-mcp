@@ -26,6 +26,11 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   on creation are retained; replacement must preserve the exact prior keywords.
   `retry_safe: false` permanently consumes a workflow generation, including
   after audit-mailbox state races; a refreshed state must not authorize replay.
+  Reject blank From before the general identity resolver (which otherwise
+  falls back to the session owner). Normalize CRLF body input to LF before
+  creating: RFC 8621 requires LF in `bodyValues` readback. Verify the intended
+  test count when sharing a Cargo target directory across same-name worktrees;
+  use isolated targets or refresh this package's artifacts before switching.
 
 - Pagination's unknown-total terminal page assumes the backend echoes the
   requested position. Other empty-page positions fail closed unless they are

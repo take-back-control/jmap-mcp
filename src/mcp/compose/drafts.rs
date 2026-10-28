@@ -117,13 +117,59 @@ fn staged(
     result
 }
 
-fn validate_body(text: &str) -> Result<(), ErrorData> {
+fn normalize_body(text: &str) -> Result<String, ErrorData> {
+    // RFC 8621 §4.1.4 requires EmailBodyValue to return LF, not CRLF.
+    let text = text.replace("\r\n", "\n");
+    if text
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err(invalid(
+            "Draft body contains unsupported control characters",
+        ));
+    }
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > super::super::MAX_BODY_VALUE_BYTES {
         return Err(invalid(
             "Draft body exceeds the verified readback size limit",
         ));
     }
+    Ok(text)
+}
+
+fn normalize_subject(subject: &str) -> Result<String, ErrorData> {
+    if subject.chars().any(char::is_control) {
+        return Err(invalid(
+            "Draft subject must be a single line without control characters",
+        ));
+    }
+    // RFC 8621 §4.1.2.2 parsed Text strips leading spaces.
+    Ok(subject.trim_start_matches(' ').to_owned())
+}
+
+fn bare_address(address: &str) -> Result<(), ErrorData> {
+    let Some((local, domain)) = address.split_once('@') else {
+        return Err(invalid("Draft addresses must be bare email addresses"));
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || address
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ['<', '>', ';', ','].contains(&c))
+    {
+        return Err(invalid("Draft addresses must be bare email addresses"));
+    }
     Ok(())
+}
+
+fn message_id(input: &str) -> Result<String, ErrorData> {
+    let id = input.trim();
+    let id = id
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(id);
+    bare_address(id).map_err(|_| invalid("in_reply_to must be one complete Message-ID"))?;
+    Ok(id.to_owned())
 }
 
 fn nonempty<'a>(v: &'a Value, key: &str) -> Result<&'a str, ErrorData> {
@@ -257,9 +303,24 @@ async fn owned(
         .and_then(|v| v[0].get("email"))
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("Draft must have exactly one owned From address"))?;
-    service
+    bare_address(from).map_err(|_| invalid("Draft must have exactly one owned From address"))?;
+    let chosen = service
         .resolve_submission_identity(token, account, Some(from), &[], session_email)
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.code.0 == -32602 {
+                invalid("Draft From is not an owned personal address")
+            } else {
+                error
+            }
+        })?;
+    // Defense in depth: the current resolver also matches nonblank explicit
+    // addresses exactly. Keep the postcondition if its fallback rules evolve.
+    if !chosen.email.eq_ignore_ascii_case(from) {
+        return Err(invalid(
+            "Draft From does not match its resolved owner identity",
+        ));
+    }
     Ok(())
 }
 
@@ -366,6 +427,7 @@ fn plain_content(email: &Value) -> Result<Value, ErrorData> {
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("Draft body value missing"))?;
     validate_headers(email)?;
+    let text = normalize_body(text)?;
     let mut result = json!({"bodyValues":{"b":{"value":text,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
     for name in [
         "from",
@@ -385,6 +447,16 @@ fn plain_content(email: &Value) -> Result<Value, ErrorData> {
         if !field.is_null() {
             result[name] = field.clone();
         }
+    }
+    for name in ["from", "to", "cc", "bcc", "replyTo", "sender"] {
+        address_list(result.get(name))?;
+    }
+    if let Some(subject) = result.get("subject") {
+        normalize_subject(
+            subject
+                .as_str()
+                .ok_or_else(|| invalid("Malformed draft subject"))?,
+        )?;
     }
     Ok(result)
 }
@@ -408,6 +480,22 @@ fn validate_headers(email: &Value) -> Result<(), ErrorData> {
                 .split(';')
                 .skip(1)
                 .any(|p| !p.trim().to_ascii_lowercase().starts_with("charset="));
+        if matches!(name.as_str(), "in-reply-to" | "references") {
+            let field = if name == "references" {
+                "references"
+            } else {
+                "inReplyTo"
+            };
+            if email
+                .get(field)
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            {
+                return Err(invalid(
+                    "Unparsed draft threading header cannot be preserved",
+                ));
+            }
+        }
         let grouped_address = ["from", "to", "cc", "bcc", "reply-to", "sender"]
             .contains(&name.as_str())
             && value.contains(';');
@@ -431,6 +519,7 @@ fn address_list(value: Option<&Value>) -> Result<Value, ErrorData> {
             .iter()
             .map(|a| {
                 let email = nonempty(a, "email")?;
+                bare_address(email)?;
                 let name = match a.get("name") {
                     None | Some(Value::Null) => "",
                     Some(Value::String(s)) => s,
@@ -470,7 +559,19 @@ fn same_content(actual: &Value, expected: &Value) -> Result<bool, ErrorData> {
             return Ok(false);
         }
     }
-    for name in ["subject", "inReplyTo", "references", "bodyValues"] {
+    // Missing/null Subject and empty Text both represent no subject text.
+    if actual
+        .get("subject")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        != expected
+            .get("subject")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    {
+        return Ok(false);
+    }
+    for name in ["inReplyTo", "references", "bodyValues"] {
         if actual.get(name) != expected.get(name) {
             return Ok(false);
         }
@@ -539,13 +640,19 @@ pub(super) async fn save(
     params: SaveDraftParams,
     session_email: Option<&str>,
 ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-    validate_body(&params.body)?;
+    bare_address(&params.from)?;
+    for address in &params.to {
+        bare_address(address)?;
+    }
+    let body = normalize_body(&params.body)?;
+    let subject = normalize_subject(&params.subject)?;
+    let reply = params.in_reply_to.as_deref().map(message_id).transpose()?;
     let (account, drafts, _) = context(service, token).await?;
     let from = service
         .resolve_submission_identity(token, &account, Some(&params.from), &[], session_email)
         .await?;
-    let mut email = json!({"mailboxIds":{drafts.clone():true},"keywords":{"$draft":true,"$seen":true},"from":[from.header()],"to":params.to.iter().map(|e|json!({"email":e})).collect::<Vec<_>>(),"subject":params.subject,"bodyValues":{"b":{"value":params.body,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
-    if let Some(reply) = params.in_reply_to {
+    let mut email = json!({"mailboxIds":{drafts.clone():true},"keywords":{"$draft":true,"$seen":true},"from":[from.header()],"to":params.to.iter().map(|e|json!({"email":e})).collect::<Vec<_>>(),"subject":subject,"bodyValues":{"b":{"value":body,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
+    if let Some(reply) = reply {
         email["inReplyTo"] = json!([reply]);
     }
     let id = create(service, token, &account, &email, None, None).await?;
@@ -603,6 +710,7 @@ pub(super) async fn replace(
     owned(service, token, &account, &old.email, session_email).await?;
     let mut replacement = plain_content(&old.email)?;
     if let Some(from) = params.from {
+        bare_address(&from)?;
         if replacement.get("sender").is_some_and(|s| !s.is_null()) {
             return Err(invalid(
                 "Cannot change From while preserving an explicit Sender; original preserved",
@@ -614,13 +722,16 @@ pub(super) async fn replace(
             .header()]);
     }
     if let Some(to) = params.to {
+        for address in &to {
+            bare_address(address)?;
+        }
         replacement["to"] = json!(to.iter().map(|e| json!({"email":e})).collect::<Vec<_>>());
     }
     if let Some(subject) = params.subject {
-        replacement["subject"] = json!(subject);
+        replacement["subject"] = json!(normalize_subject(&subject)?);
     }
     if let Some(body) = params.body {
-        validate_body(&body)?;
+        let body = normalize_body(&body)?;
         replacement["bodyValues"] = json!({"b":{"value":body,"isTruncated":false}});
     }
     replacement["mailboxIds"] = old.email["mailboxIds"].clone();

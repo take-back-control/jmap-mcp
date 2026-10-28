@@ -100,7 +100,13 @@ conditional retirement conflict after replacement creation. Treat these like
 other account changes; never bypass preconditions or retry a consumed generation.
 After both writes complete, unrelated account activity is allowed only when
 both per-email revisions still match. Bodies over 512 KiB are refused before
-creation. The disposable live acceptance matrix must cover server normalization
+creation. Input CRLF body lines normalize to LF per RFC 8621; lone CR and
+other body controls (except LF/tab) are refused. Subjects strip leading spaces
+and reject controls; empty/missing subject text is equivalent at readback.
+A single bracketed reply Message-ID is normalized to its bare value. Address
+arguments support bare addresses only; whitespace/display-name/group forms are
+refused before creation. Blank stored From fields never fall back to the session
+identity. The disposable live acceptance matrix must cover server normalization
 of multiline/non-ASCII/long-line bodies, empty subjects, bracketed threading IDs,
 real MIME headers/part IDs, and audit-mailbox races before deployment.
 
