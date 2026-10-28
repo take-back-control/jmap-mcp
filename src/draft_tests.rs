@@ -572,7 +572,7 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
           "properties": {
             "body": {
               "default": null,
-              "description": "New plain-text body.",
+              "description": "New plain-text body up to 512 KiB after CRLF-to-LF normalization; LF/tab are the only controls accepted.",
               "type": [
                 "string",
                 "null"
@@ -592,7 +592,7 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
             },
             "from": {
               "default": null,
-              "description": "New from address (must be one of the caller's identities).",
+              "description": "New bare From email address owned by the caller; no whitespace or display-name form.",
               "type": [
                 "string",
                 "null"
@@ -600,7 +600,7 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
             },
             "subject": {
               "default": null,
-              "description": "New subject line.",
+              "description": "New single-line subject without controls; leading spaces are stripped.",
               "type": [
                 "string",
                 "null"
@@ -608,7 +608,7 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
             },
             "to": {
               "default": null,
-              "description": "New recipient email addresses (replaces the existing list).",
+              "description": "New bare recipient email addresses (replaces the list); no display names or groups.",
               "items": {
                 "type": "string"
               },

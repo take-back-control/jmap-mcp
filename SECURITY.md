@@ -7,8 +7,8 @@ deploy an immutable image digest and upgrade when a new release is published.
 
 | Version | Supported |
 |---|---:|
-| 0.2.24 | yes |
-| 0.2.23 and earlier | no |
+| 0.3.0 | yes |
+| 0.2.24 and earlier | no |
 
 ## Reporting a vulnerability
 
