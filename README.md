@@ -59,7 +59,9 @@ subject to the mailbox's normal retention policy.
 Only an owned From address, `$draft: true` and exclusive Drafts membership are
 accepted. HTML, attachments, multipart bodies, truncated/undecodable bodies,
 unsupported or duplicate headers, and part metadata that cannot be preserved
-are refused before writing. The supported plain-text content, recipients,
+are refused before writing. The computed `htmlBody` display list may contain
+only the same plain part as `textBody` (RFC 8621 §4.1.4); that is not HTML content.
+The supported plain-text content, recipients,
 threading fields and keywords are retained; a replacement receives a new
 server-generated Message-ID. There is no new credential, privilege or server
 storage.
@@ -67,7 +69,8 @@ storage.
 The account state is an optimistic concurrency guard
 ([RFC 8620 §5.3](https://www.rfc-editor.org/rfc/rfc8620.html#section-5.3)).
 Unrelated mail activity can change it too. A client may refresh the state only
-when the draft revision still equals the generation it previously accepted.
+when the draft revision still equals the generation it previously accepted
+**and no earlier call consumed that generation with `retry_safe: false`**.
 Never automatically adopt a changed revision: that may be a human edit or send.
 The revision binds the account, Email ID, immutable blob, mailbox memberships
 and keywords. Ownership means **any draft owned by that account**; it does not
@@ -76,12 +79,25 @@ they created and the unchanged generation revision.
 
 Failures after creation or uncertain writes return an error with `stage`,
 `original_email_id`, `replacement_email_id` when known, and `retry_safe: false`.
-Inspect Drafts and Trash and reconcile the copies before any retry. A lost
+This permanently consumes that automation generation: record the known
+replacement ID and stop automatic updates. Refreshed state never makes this
+generation retryable, even when its old revision is unchanged. A human must
+reconcile Drafts and Trash and explicitly accept a new generation. A lost
 creation response can leave an additional draft whose ID is not yet known;
 there is no automatic retry or claim of atomic multi-step replacement. A
 concurrent edit after cleanup is reported as a conflict even though the old
 copy is safely in Trash. Live fixture acceptance remains a release gate; the
 source tests use a synthetic backend and never write production mail.
+
+Configured audit mailboxes create audit Emails asynchronously after write tools.
+Their writes can immediately stale the returned account state, or cause a
+conditional retirement conflict after replacement creation. Treat these like
+other account changes; never bypass preconditions or retry a consumed generation.
+After both writes complete, unrelated account activity is allowed only when
+both per-email revisions still match. Bodies over 512 KiB are refused before
+creation. The disposable live acceptance matrix must cover server normalization
+of multiline/non-ASCII/long-line bodies, empty subjects, bracketed threading IDs,
+real MIME headers/part IDs, and audit-mailbox races before deployment.
 
 ## Enumerating a mailbox with `query_email_ids`
 

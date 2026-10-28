@@ -32,6 +32,18 @@ enum Fault {
     CreateMalformed,
     RetireReadbackFailed,
     EditNewAfterRetire,
+    StateBeforeRetire,
+    StateAfterRetire,
+    AuthCreate,
+    AuthReadback,
+    AuthRetire,
+    AuthFinalReadback,
+    ReadbackLostDraft,
+    ReadbackLostKeyword,
+    ReadbackChangedDate,
+    NoTrash,
+    NativePlainShape,
+    ReadbackMovedNew,
 }
 struct MailboxData {
     emails: BTreeMap<String, Value>,
@@ -112,6 +124,10 @@ impl Respond for Backend {
             );
             let response = match name {
                 "Mailbox/get" => {
+                    if s.fault == Fault::NoTrash {
+                        out.push(json!([name,{"accountId":"acct-1","state":"mailboxes","list":[{"id":"drafts","role":"drafts","name":"Drafts"}],"notFound":[]},cid]));
+                        continue;
+                    }
                     json!({"accountId":"acct-1","state":"mailboxes","list":[{"id":"drafts","role":"drafts","name":"Drafts"},{"id":"trash","role":"trash","name":"Trash"}],"notFound":[]})
                 }
                 "Identity/get" => {
@@ -119,6 +135,12 @@ impl Respond for Backend {
                 }
                 "Email/get" => {
                     if s.retires > 0 {
+                        if s.fault == Fault::AuthFinalReadback {
+                            return ResponseTemplate::new(401);
+                        }
+                        if s.fault == Fault::StateAfterRetire {
+                            s.state += 1;
+                        }
                         if s.fault == Fault::RetireReadbackFailed {
                             return ResponseTemplate::new(503);
                         }
@@ -138,6 +160,23 @@ impl Respond for Backend {
                     );
                     if s.creates > 0 {
                         match s.fault {
+                            Fault::AuthReadback => return ResponseTemplate::new(401),
+                            Fault::ReadbackMovedNew => {
+                                s.emails.get_mut("new-1").unwrap()["mailboxIds"] =
+                                    json!({"trash":true});
+                            }
+                            Fault::ReadbackLostDraft => {
+                                s.emails.get_mut("new-1").unwrap()["keywords"] =
+                                    json!({"$seen":true});
+                            }
+                            Fault::ReadbackLostKeyword => {
+                                s.emails.get_mut("new-1").unwrap()["keywords"] =
+                                    json!({"$draft":true});
+                            }
+                            Fault::ReadbackChangedDate => {
+                                s.emails.get_mut("new-1").unwrap()["sentAt"] =
+                                    json!("2026-10-29T01:00:00Z");
+                            }
                             Fault::ReadbackFailed => return ResponseTemplate::new(503),
                             Fault::EditOldAfterCreate => {
                                 s.emails.get_mut("old").unwrap()["blobId"] = json!("human-edit");
@@ -160,7 +199,21 @@ impl Respond for Backend {
                     let mut not_found = vec![];
                     for id in a["ids"].as_array().unwrap() {
                         if let Some(e) = s.emails.get(id.as_str().unwrap()) {
-                            list.push(e.clone());
+                            let mut response_email = e.clone();
+                            if s.fault == Fault::NativePlainShape {
+                                // Sanitized live shape (29 Oct): server partId differs;
+                                // both display lists contain the same text/plain part.
+                                response_email["bodyStructure"] = json!({"partId":"1","blobId":"part-blob","size":42,"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null});
+                                response_email["textBody"] =
+                                    json!([response_email["bodyStructure"].clone()]);
+                                response_email["htmlBody"] = response_email["textBody"].clone();
+                                response_email["bodyValues"] =
+                                    json!({"1":response_email["bodyValues"]["b"].clone()});
+                                response_email["keywords"]["$notjunk"] = json!(true);
+                                response_email["keywords"]["NotJunk"] = json!(true);
+                                response_email["headers"] = json!([{"name":"To","value":"recipient@example.test"},{"name":"From","value":"Lucy <lucy@lindner.earth>"},{"name":"Subject","value":"Original"},{"name":"Message-ID","value":"<sample@example.test>"},{"name":"Date","value":"Wed, 28 Oct 2026 00:00:00 +0000"},{"name":"MIME-Version","value":"1.0"},{"name":"Content-Type","value":"text/plain; charset=utf-8"},{"name":"Content-Transfer-Encoding","value":"quoted-printable"}]);
+                            }
+                            list.push(response_email);
                         } else {
                             not_found.push(id.clone());
                         }
@@ -173,6 +226,14 @@ impl Respond for Backend {
                         "draft repair must never destroy"
                     );
                     let creating = a.get("create").is_some();
+                    if (creating && s.fault == Fault::AuthCreate)
+                        || (!creating && s.fault == Fault::AuthRetire)
+                    {
+                        return ResponseTemplate::new(401);
+                    }
+                    if !creating && s.fault == Fault::StateBeforeRetire {
+                        s.state += 1;
+                    }
                     if creating && s.fault == Fault::EditBeforeCreate {
                         s.state += 1;
                         s.emails.get_mut("old").unwrap()["blobId"] = json!("human-edit");
@@ -472,6 +533,71 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
     let tools = list_tools(harness_config(&s.uri())).await;
     let t = tools["result"]["tools"].as_array().unwrap();
     let update = t.iter().find(|x| x["name"] == "update_draft").unwrap();
+    // Fixed public contract, including defaults/nullable types and closed fields.
+    assert_eq!(
+        update["inputSchema"],
+        json!({
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "default": null,
+              "description": "New plain-text body.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "email_id": {
+              "description": "JMAP Email id of the owned draft to replace.",
+              "type": "string"
+            },
+            "expected_revision": {
+              "description": "Exact draft revision retained from its last accepted generation. Never adopt human edits automatically.",
+              "type": "string"
+            },
+            "expected_state": {
+              "description": "Exact account Email state returned by `save_draft` or `get_draft_version`.",
+              "type": "string"
+            },
+            "from": {
+              "default": null,
+              "description": "New from address (must be one of the caller's identities).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "subject": {
+              "default": null,
+              "description": "New subject line.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "to": {
+              "default": null,
+              "description": "New recipient email addresses (replaces the existing list).",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "email_id",
+            "expected_state",
+            "expected_revision"
+          ],
+          "type": "object"
+        })
+    );
+    assert_eq!(update["annotations"]["destructiveHint"], true);
+    assert_eq!(update["annotations"]["idempotentHint"], false);
     for name in ["email_id", "expected_state", "expected_revision"] {
         assert!(
             update["inputSchema"]["required"]
@@ -544,11 +670,21 @@ async fn unspecified_body_flags_and_nullable_names_follow_rfc_defaults() {
 
 #[tokio::test]
 async fn rich_mime_and_duplicate_headers_are_refused_without_writes() {
-    for case in ["multipart", "metadata", "duplicate"] {
+    for case in [
+        "multipart",
+        "metadata",
+        "duplicate",
+        "flowed",
+        "disposition",
+        "group",
+    ] {
         let (s, b) = setup(Fault::None).await;
         b.mutate(|e| match case {
             "multipart" => e["bodyStructure"]["type"] = json!("multipart/mixed"),
             "metadata" => e["bodyStructure"]["name"] = json!("inline-file.txt"),
+            "flowed" => e["headers"] = json!([{"name":"Content-Type","value":"text/plain; charset=utf-8; format=flowed"}]),
+            "disposition" => e["bodyStructure"]["disposition"] = json!("inline"),
+            "group" => e["headers"] = json!([{"name":"To","value":"Team: one@example.test;"}]),
             _ => {
                 e["headers"] =
                     json!([{"name":"Subject","value":"one"},{"name":"subject","value":"two"}]);
@@ -579,6 +715,150 @@ async fn version_refuses_sent_and_moved_emails_without_mutating_them() {
             )
             .await,
         );
+        b.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn unrelated_or_audit_write_before_retire_keeps_both_and_consumes_generation() {
+    let (s, b) = setup(Fault::StateBeforeRetire).await;
+    let v = version(&s).await;
+    let reply = replace(&s, &v).await;
+    failed(&reply);
+    assert_eq!(reply["error"]["data"]["retry_safe"], false);
+    assert_eq!(reply["error"]["data"]["replacement_email_id"], "new-1");
+    let fresh = version(&s).await;
+    assert_eq!(fresh["revision"], v["revision"]);
+    assert_ne!(fresh["state"], v["state"]);
+    // Even though the revision is unchanged, the client must consume v and
+    // must not refresh/retry it. The server has no authorship/retry ledger.
+    failed(&replace(&s, &v).await);
+    let state = b.0.lock().unwrap();
+    assert_eq!(state.creates, 1);
+    assert_eq!(state.retires, 0);
+    assert_eq!(state.emails["old"]["mailboxIds"], json!({"drafts":true}));
+    assert_eq!(state.emails["new-1"]["mailboxIds"], json!({"drafts":true}));
+    drop(state);
+}
+
+#[tokio::test]
+async fn unrelated_state_after_retire_returns_current_state_without_adopting_edits() {
+    let (s, b) = setup(Fault::StateAfterRetire).await;
+    let v = version(&s).await;
+    let reply = replace(&s, &v).await;
+    assert_eq!(data(&reply)["state"], "4");
+    assert_eq!(b.0.lock().unwrap().retires, 1);
+    b.assert_never_sent_or_destroyed();
+}
+
+#[tokio::test]
+async fn auth_failure_keeps_auth_code_and_recovery_ids_without_blind_retry_advice() {
+    for fault in [
+        Fault::AuthCreate,
+        Fault::AuthReadback,
+        Fault::AuthRetire,
+        Fault::AuthFinalReadback,
+    ] {
+        let (s, b) = setup(fault).await;
+        let v = version(&s).await;
+        let reply = replace(&s, &v).await;
+        failed(&reply);
+        assert_eq!(
+            reply["error"]["code"],
+            crate::audit::AUTH_EXPIRED_CODE,
+            "{fault:?}: {reply}"
+        );
+        assert_eq!(reply["error"]["data"]["retry_safe"], false);
+        assert_eq!(reply["error"]["data"]["cause_class"], "auth");
+        assert_eq!(reply["error"]["data"]["original_email_id"], "old");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Do not retry")
+        );
+        if fault != Fault::AuthCreate {
+            assert_eq!(reply["error"]["data"]["replacement_email_id"], "new-1");
+        }
+        b.assert_never_sent_or_destroyed();
+    }
+}
+
+#[tokio::test]
+async fn replacement_must_keep_draft_keywords_and_date_before_original_is_retired() {
+    for fault in [
+        Fault::ReadbackLostDraft,
+        Fault::ReadbackMovedNew,
+        Fault::ReadbackLostKeyword,
+        Fault::ReadbackChangedDate,
+    ] {
+        let (s, b) = setup(fault).await;
+        let v = version(&s).await;
+        failed(&replace(&s, &v).await);
+        assert_eq!(b.0.lock().unwrap().retires, 0, "{fault:?}");
+        b.assert_never_sent_or_destroyed();
+    }
+}
+
+#[tokio::test]
+async fn missing_trash_and_sender_change_are_refused_before_create() {
+    let (s, b) = setup(Fault::NoTrash).await;
+    let v = version(&s).await;
+    failed(&replace(&s, &v).await);
+    b.assert_no_writes();
+    let (s, b) = setup(Fault::None).await;
+    b.mutate(|e| e["sender"] = json!([{"email":"lucy@lindner.earth"}]));
+    let v = version(&s).await;
+    let mut args = update_args(&v);
+    args["from"] = json!("lucy@lindner.earth");
+    failed(&call_tool(harness_config(&s.uri()), "update_draft", args).await);
+    b.assert_no_writes();
+}
+
+#[tokio::test]
+async fn oversized_body_is_rejected_before_creating_an_unverifiable_draft() {
+    let (s, b) = setup(Fault::None).await;
+    let oversized = "x".repeat(512 * 1024 + 1);
+    failed(
+        &call_tool(
+            harness_config(&s.uri()),
+            "save_draft",
+            json!({"from":"lucy@lindner.earth","to":[],"subject":"Large","body":oversized}),
+        )
+        .await,
+    );
+    let v = version(&s).await;
+    let mut args = update_args(&v);
+    args["body"] = json!(oversized);
+    failed(&call_tool(harness_config(&s.uri()), "update_draft", args).await);
+    b.assert_no_writes();
+}
+
+#[tokio::test]
+async fn native_plain_display_fallback_part_ids_and_server_keywords_are_preserved() {
+    let (s, b) = setup(Fault::NativePlainShape).await;
+    let v = version(&s).await;
+    let reply = replace(&s, &v).await;
+    data(&reply);
+    assert_eq!(
+        b.0.lock().unwrap().emails["new-1"]["keywords"]["$notjunk"],
+        true
+    );
+    let (s, b) = setup(Fault::NativePlainShape).await;
+    data(&call_tool(harness_config(&s.uri()),"save_draft",json!({"from":"lucy@lindner.earth","to":["recipient@example.test"],"subject":"Original","body":"Original body"})).await);
+    b.assert_never_sent_or_destroyed();
+}
+
+#[tokio::test]
+async fn html_fallback_must_be_the_same_plain_part() {
+    for html in [
+        json!([{"partId":"b","type":"text/html"}]),
+        json!([{"partId":"other","type":"text/plain"}]),
+    ] {
+        let (s, b) = setup(Fault::None).await;
+        b.mutate(|e| e["htmlBody"] = html);
+        let v = version(&s).await;
+        failed(&replace(&s, &v).await);
         b.assert_no_writes();
     }
 }

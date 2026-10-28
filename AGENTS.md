@@ -20,6 +20,12 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   `cargo +1.93.0 test --all-features --locked draft_tests` before the full gate.
   Account ownership is not proof of agent authorship; workflow ID ownership
   remains a separate requirement. Do not add send grants to make drafts work.
+  Per RFC 8621 §4.1.4, `htmlBody` may repeat the same `text/plain` part as
+  `textBody`; inspect type and part identity, not just list emptiness. This was
+  confirmed by a sanitized live metadata read on 2026-10-29. Added spam keywords
+  on creation are retained; replacement must preserve the exact prior keywords.
+  `retry_safe: false` permanently consumes a workflow generation, including
+  after audit-mailbox state races; a refreshed state must not authorize replay.
 
 - Pagination's unknown-total terminal page assumes the backend echoes the
   requested position. Other empty-page positions fail closed unless they are

@@ -137,6 +137,9 @@ impl JmapMcpService {
         if err.code.0 != audit::AUTH_EXPIRED_CODE {
             return;
         }
+        let recovery_data = err.data.clone();
+        let requires_reconciliation =
+            recovery_data.as_ref().and_then(|d| d.get("retry_safe")) == Some(&Value::Bool(false));
         let token = token_from_ctx(ctx);
         // The cached JMAP session was discovered with a credential Stalwart
         // has now refused; drop it either way so the next call re-discovers.
@@ -158,7 +161,7 @@ impl JmapMcpService {
                  backend (most often the backend's token audience policy). \
                  Report it to the jmap-mcp operator rather than retrying."
                     .to_owned(),
-                None,
+                recovery_data,
             );
             return;
         }
@@ -170,11 +173,15 @@ impl JmapMcpService {
         }
         *err = ErrorData::new(
             rmcp::model::ErrorCode(audit::AUTH_EXPIRED_CODE),
-            "Your jmap-mcp session has expired or been revoked. In claude.ai → \
-             Connectors → jmap-mcp, click Disconnect and then Connect again to \
-             get a fresh session, then retry."
-                .to_owned(),
-            None,
+            if requires_reconciliation {
+                "Your jmap-mcp session has expired or been revoked. Reconnect, then reconcile the named drafts manually. Do not retry or refresh this consumed generation.".to_owned()
+            } else {
+                "Your jmap-mcp session has expired or been revoked. In claude.ai → \
+                 Connectors → jmap-mcp, click Disconnect and then Connect again to \
+                 get a fresh session, then retry."
+                    .to_owned()
+            },
+            recovery_data,
         );
     }
 

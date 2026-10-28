@@ -1,5 +1,6 @@
 //! Compose-group tools: send with attachments, reply, forward, save/update
-//! drafts. All are writes (not idempotent, not destructive). They mirror the
+//! drafts. Writes are not idempotent; draft replacement moves the old copy to
+//! Trash. Submission tools mirror the
 //! `send_email` pattern from the parent module: resolve Drafts/Sent via
 //! `all_mailboxes` + `role_mailbox`, resolve the sending identity, create a
 //! draft with `Email/set`, then submit with `EmailSubmission/set` chaining the
@@ -664,12 +665,13 @@ impl JmapMcpService {
         description = "Replace an owned plain-text draft using required expected_state and expected_revision. \
                        Refuses stale, sent, moved, HTML, attachment or unsupported-header drafts. \
                        Returns a NEW email_id; after verified readback, retains the old draft in Trash. \
-                       Never sends. A partial/unknown outcome requires reconciliation, never blind retry. \
+                       Never sends. retry_safe:false permanently consumes that generation: record any replacement_email_id, \
+                       reconcile manually, and never refresh its state to retry. \
                        Ownership does not prove an agent authored the draft.",
         annotations(
             title = "Update draft",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false
         )
     )]
@@ -714,7 +716,8 @@ impl JmapMcpService {
     #[tool(
         description = "Read an owned draft's account state and content/metadata revision without returning its body. \
                        This permits any owned draft, not only agent-authored drafts. Automation must retain \
-                       its own created IDs and generation revision; a changed revision requires human review.",
+                       its own created IDs and generation revision; a changed revision requires human review. \
+                       Never use refreshed state to retry a generation consumed by retry_safe:false.",
         annotations(
             title = "Get draft version",
             read_only_hint = true,
@@ -726,17 +729,36 @@ impl JmapMcpService {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<DraftVersionParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-        self.rate_limit_check(&ctx, Category::Read)?;
-        let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
-        let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
-        let mut result = drafts::version(
-            self,
-            &token.header_value(),
-            &params.email_id,
-            session_email.as_deref(),
-        )
+        let started = Instant::now();
+        let user = identity_from_ctx(&ctx)
+            .and_then(|i| i.email)
+            .unwrap_or_default();
+        let eid = params.email_id.clone();
+        let span = make_tool_span("get_draft_version", &user, Some(&eid));
+        let mut result = async {
+            self.rate_limit_check(&ctx, Category::Read)?;
+            let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
+            let session_email = identity_from_ctx(&ctx).and_then(|i| i.email);
+            drafts::version(
+                self,
+                &token.header_value(),
+                &params.email_id,
+                session_email.as_deref(),
+            )
+            .await
+        }
+        .instrument(span.clone())
         .await;
         self.react_to_auth_expiry(&ctx, &mut result).await;
+        emit_tool_audit(
+            "get_draft_version",
+            &user,
+            Some(&eid),
+            started,
+            None,
+            &span,
+            &result,
+        );
         result
     }
 }
