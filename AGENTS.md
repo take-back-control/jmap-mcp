@@ -204,8 +204,8 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   addresses users send as come from `JMAP_MCP_EXTRA_FROM_ADDRESSES` instead. A
   fallback that is expected to fire still has to say so. Found 2026-08.
 
-- **Editing `.github/workflows/` silently breaks the forge→GitHub mirror, and
-  it is broken right now.** The push mirror's GitHub PAT lacks the `workflow`
+- **Historical mirror failure (2026-08-27): editing `.github/workflows/`
+  blocked the forge→GitHub mirror.** The push mirror's GitHub PAT lacked the `workflow`
   scope, so GitHub rejects any push containing a commit that touches a workflow
   file, and it rejects the *whole* push, `main` and every tag with it. The
   forge, CI and the cluster all stay green while the public repo, GHCR and the
@@ -229,8 +229,9 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
   scope was granted. A commit reaching GitHub says nothing about *which*
   credential put it there or what scope that credential holds today. Three
   checks that agree can all be answering a question other than the one asked.
-  **Only `last_error` after your own workflow-touching push answers it**, and
-  it must be read every time rather than concluded once.
+  **Read the configured mirror and `last_error` after your own push**, rather
+  than inferring it from unrelated GitHub success. On 2026-10-29 the API returned
+  an empty mirror list: no current GitHub/GHCR publication or signing is proven.
 
 - **An image can reach the registry without CI, and the ancestry gate cannot
   see it.** `v0.2.5` and `v0.2.6` are in the forge registry with no git tag
@@ -384,7 +385,14 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 - Best-effort optional JMAP methods may ignore only explicit unsupported-method/capability errors. Never swallow authentication, transport, or upstream failures as an empty optional result.
 - Sender-controlled structured headers such as Message-ID, In-Reply-To, and References need the same recursive sanitization and suspicious-content checks as subjects and display names.
 - DNS pinning is ineffective when an environment-configured proxy resolves the target hostname; SSRF-guarded one-off fetch clients must bypass proxies.
-- A clean RustSec audit does not cover the runtime base image. Scan the final container, keep the distroless digest current, and block releases on fixed HIGH/CRITICAL OS-package vulnerabilities.
+- **2026-10-29 — Runtime scan after publication:** 0.3.0 tag CI published its
+  OCI index before Trivy blocked CVE-2026-84782 in `libssl3` 3.0.20-1~deb12u2.
+  Even the current official Debian 12 distroless tag had that vulnerable package.
+  Debian 13's pinned nonroot image carries fixed `libssl3t64` 3.5.7-1~deb13u3.
+  A clean RustSec audit or registry tag does not cover runtime packages: require
+  successful final-image HIGH/CRITICAL scanning, actual package evidence, and
+  runtime compatibility before promotion. Never suppress the advisory or reuse
+  the failed tag; publish a new immutable patch release.
 - **`docker manifest inspect -v` on an image *index* returns an array of
   per-platform manifests, and `[0].Descriptor.digest` is not what a pod's
   `imageID` carries.** The fleet rule says to use `-v` and read
