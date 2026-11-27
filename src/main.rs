@@ -9,6 +9,9 @@
 mod audit;
 mod audit_mailbox;
 mod auth;
+/// Handler-level tests for `list_emails_since` and `get_emails`.
+#[cfg(test)]
+mod batch_reads_tests;
 mod config;
 mod content_sandbox;
 #[cfg(test)]

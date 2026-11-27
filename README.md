@@ -17,7 +17,7 @@ per-user database or persistent volume.
 
 ## Features
 
-The server exposes 49 tools with MCP read-only, destructive, and idempotency
+The server exposes 51 tools with MCP read-only, destructive, and idempotency
 annotations:
 
 - **Identity:** `whoami`, `get_identities`, `create_identity`
@@ -25,6 +25,9 @@ annotations:
   message and thread reading, unread summaries, headers, and attachments
 - **Enumerate:** `query_email_ids`, bounded id-only paging over one mailbox
   ([below](#enumerating-a-mailbox-with-query_email_ids))
+- **Batch read:** `list_emails_since` (up to 200 headers per call, resumable
+  from a saved state) and `get_emails` (up to 100 whole messages per call)
+  ([below](#reading-a-day-of-mail-in-a-few-calls))
 - **State:** read/unread, flags, keywords, move, and copy
 - **Compose:** send, reply, forward, save/update drafts, and attachments
 - **Delete:** trash, permanent deletion, empty trash, and empty spam
@@ -109,6 +112,65 @@ refused before creation. Blank stored From fields never fall back to the session
 identity. The disposable live acceptance matrix must cover server normalization
 of multiline/non-ASCII/long-line bodies, empty subjects, bracketed threading IDs,
 real MIME headers/part IDs, and audit-mailbox races before deployment.
+
+## Reading a day of mail in a few calls
+
+`read_email` costs one tool call per message, which a daily briefing runs out
+of long before it runs out of mail. Two read-only tools cover the same ground
+in a handful of calls. Neither writes anything, and neither marks mail as read.
+
+### `list_emails_since`
+
+Compact headers, up to 200 per call, each call one JMAP request:
+
+| argument | required | meaning |
+| --- | --- | --- |
+| `mailbox_id` | no | limit to one mailbox; omit for every mailbox |
+| `received_after` | no | `UTCDate`; mail received **at or after** this instant |
+| `position` | no | zero-based index for the next page of a `received_after` listing |
+| `limit` | no | headers per call, `1`–`200` (default `100`) |
+| `since_state` | no | the `state` an earlier call returned |
+
+Each header carries `id`, `thread_id`, `mailbox_ids`, `from`, the first five
+`to` and `cc` addresses (`recipients_omitted` counts the rest), `subject`,
+`received_at`, `preview` (wrapped like any body text), `keywords`,
+`has_attachment`, `size_bytes`, `untrusted_content` and `suspicious`.
+
+Without `since_state` it runs `Email/query` + `Email/get` (newest first) and
+pages with `position` / `next_position` like `query_email_ids`. With
+`since_state` it runs `Email/changes` + `Email/get` on the created and updated
+ids ([RFC 8620 §5.2](https://www.rfc-editor.org/rfc/rfc8620.html#section-5.2)),
+returns only what changed, lists `destroyed_ids`, and applies `mailbox_id` and
+`received_after` to the changed emails (`filtered_out` counts what they
+dropped). While `has_more` is true, call again with the returned `state`.
+
+Every result carries `state`, the account's Email state. Store it and pass it
+as `since_state` on the next run. In the query modes the state is read
+**before** the query in the same request, so mail that arrives during the call
+shows up next time rather than never; keep the value from the first page of a
+walk.
+
+If the server answers `cannotCalculateChanges` (the state is too old or
+unknown), the `received_after` listing runs instead and `mode` is
+`query_fallback`, with the reason in `fallback_reason`. Send `received_after`
+alongside `since_state` so that fallback has a window. Any other error is
+returned as an error, never as a fallback.
+
+### `get_emails`
+
+| argument | required | meaning |
+| --- | --- | --- |
+| `ids` | yes | 1–100 Email ids; duplicates are fetched once |
+| `max_body_bytes` | no | per-message text cap, `1024`–`262144` (default `32768`) |
+
+One `Email/get` returns, per message, the envelope, `mailbox_ids`, `keywords`,
+the plain-text body (wrapped, with `body_truncated` when it was cut) and
+attachment metadata. No HTML body; `read_email` still returns that. Results keep
+the order of `ids`; ids the server does not have are listed in `not_found`.
+
+A typical morning: one `list_emails_since` call with the stored `since_state`
+(or `received_after` = 24 hours ago on the first run), then one `get_emails`
+per 100 messages that need a full read.
 
 ## Enumerating a mailbox with `query_email_ids`
 

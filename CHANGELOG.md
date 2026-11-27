@@ -2,6 +2,15 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## Unreleased
+
+- Add read-only `list_emails_since`: up to 200 compact headers per call for a
+  `received_after` window (`Email/query` + `Email/get`) or for what changed
+  since a saved `state` (`Email/changes` + `Email/get`), each as one JMAP
+  request. `cannotCalculateChanges` falls back to the window and says so.
+- Add read-only `get_emails`: up to 100 whole messages (plain-text body,
+  attachment metadata) in one `Email/get`, with a per-message body cap.
+
 ## 0.3.2 — 2026-11-27
 
 ### Security

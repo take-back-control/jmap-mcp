@@ -37,6 +37,7 @@ use crate::rate_limit::{Category, Limiter};
 // `#[tool_router(router = <name>, vis = "pub(crate)")]` block; `new()` sums
 // them with the core router via `ToolRouter`'s `Add` impl.
 mod attachments;
+mod batch_reads;
 mod compose;
 mod delete;
 mod flags;
@@ -104,7 +105,8 @@ impl JmapMcpService {
                 + Self::mailbox_mgmt_router()
                 + Self::spam_router()
                 + Self::profile_router()
-                + Self::query_ids_router(),
+                + Self::query_ids_router()
+                + Self::batch_reads_router(),
         }
     }
 
@@ -718,15 +720,23 @@ fn external_value_suspicious(value: &Value) -> bool {
 /// bytes followed by a 2-byte char (deliverable by any external sender) hits
 /// exactly that case, so this must be boundary-safe.
 fn truncate_text_body(body: &mut String) {
-    if body.len() <= MAX_TEXT_BODY_BYTES {
-        return;
+    truncate_at_char_boundary(body, MAX_TEXT_BODY_BYTES);
+}
+
+/// Cap `body` at `cap` bytes, backing off to the nearest lower UTF-8 char
+/// boundary for the reason `truncate_text_body` documents. Returns whether
+/// anything was cut.
+fn truncate_at_char_boundary(body: &mut String, cap: usize) -> bool {
+    if body.len() <= cap {
+        return false;
     }
-    let mut cap = MAX_TEXT_BODY_BYTES;
+    let mut cap = cap;
     // `is_char_boundary(0)` is always true, so this terminates.
     while !body.is_char_boundary(cap) {
         cap -= 1;
     }
     body.truncate(cap);
+    true
 }
 
 fn str_field(email: &Value, field: &str) -> Option<String> {
