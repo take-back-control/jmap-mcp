@@ -12,14 +12,14 @@ All notable changes are recorded here. The project uses semantic version tags.
   (RUSTSEC-2026-0538, lockfile only, not compiled in), the dev-only `rustix`
   1.1.6 (RUSTSEC-2026-0486, unsound) and `chacha20` 0.10.2, replacing the
   yanked 0.10.1.
-- Ignore, with the reason recorded in `deny.toml`, `.cargo/audit.toml` and
-  `osv-scanner.toml`,
-  two rmcp advisories for code this server does not compile: RUSTSEC-2026-0457
-  (the OAuth *client* behind rmcp's `auth` feature checks host strings, not
-  resolved addresses) and RUSTSEC-2026-0462 (rmcp's Streamable HTTP *clients*
-  buffer unbounded bodies). Only `transport-streamable-http-server` is
-  enabled. Also ignore the unmaintained notice for `chrono`
-  (RUSTSEC-2026-0543), which has no patched version.
+- Ignore, with the reason recorded in `deny.toml` (and listed in
+  `.cargo/audit.toml` and the new `osv-scanner.toml`), two rmcp advisories for
+  code this server does not compile: RUSTSEC-2026-0457 (the OAuth *client*
+  behind rmcp's `auth` feature checks host strings, not resolved addresses)
+  and RUSTSEC-2026-0462 (rmcp's Streamable HTTP *clients* buffer unbounded
+  bodies). Only `transport-streamable-http-server` is enabled. Also ignore the
+  unmaintained notice for `chrono` (RUSTSEC-2026-0543) in `deny.toml` and
+  `osv-scanner.toml`; it has no patched version.
 
 ## 0.3.1 — 2026-10-29
 
