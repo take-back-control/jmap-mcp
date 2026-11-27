@@ -7,7 +7,26 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+    # rmcp 2.0 - 3.6: the OAuth *client* (`AuthorizationManager`) checks host
+    # strings, not resolved addresses, when fetching authorization-server
+    # metadata. That code lives behind rmcp's `auth` feature, which jmap-mcp
+    # does not enable: only `transport-streamable-http-server` is selected, and
+    # `cargo tree -e features -i rmcp` shows no `auth` feature and no `oauth2`
+    # crate. jmap-mcp's own OAuth handling is server-side and does not use rmcp
+    # for it. Remove when rmcp moves to >= 3.7.
+    { id = "RUSTSEC-2026-0457", reason = "rmcp OAuth client (auth feature) is not compiled" },
+    # rmcp < 3.9: its Streamable HTTP *clients* buffer response bodies without
+    # a limit. jmap-mcp compiles only the server transport
+    # (`transport-streamable-http-server`; no `transport-streamable-http-client*`
+    # feature, checked with `cargo tree -e features -i rmcp`), so the affected
+    # code is not built. Remove when rmcp moves to >= 3.9.
+    { id = "RUSTSEC-2026-0462", reason = "rmcp client transports are not compiled" },
+    # chrono is marked unmaintained with no patched version; the suggested
+    # replacements (jiff, time) are a rewrite of every date path.
+    # Informational, not a vulnerability. Remove when it is replaced.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no patched version" },
+]
 
 [bans]
 multiple-versions = "warn"
