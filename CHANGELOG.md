@@ -2,6 +2,24 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## 0.3.2 — 2026-11-27
+
+### Security
+
+- Patch dependency advisories published after 0.3.1, which made `cargo audit`
+  fail on `main`: `url` 2.5.9 (RUSTSEC-2026-0592, stack overflow in
+  `Url::origin()` on nested `blob:` URLs), `quinn-udp` 0.5.16
+  (RUSTSEC-2026-0538, lockfile only, not compiled in), the dev-only `rustix`
+  1.1.6 (RUSTSEC-2026-0486, unsound) and `chacha20` 0.10.2, replacing the
+  yanked 0.10.1.
+- Ignore, with the reason recorded in `deny.toml` and `.cargo/audit.toml`,
+  two rmcp advisories for code this server does not compile: RUSTSEC-2026-0457
+  (the OAuth *client* behind rmcp's `auth` feature checks host strings, not
+  resolved addresses) and RUSTSEC-2026-0462 (rmcp's Streamable HTTP *clients*
+  buffer unbounded bodies). Only `transport-streamable-http-server` is
+  enabled. Also ignore the unmaintained notice for `chrono`
+  (RUSTSEC-2026-0543), which has no patched version.
+
 ## 0.3.1 — 2026-10-29
 
 - Pin the official nonroot Debian 13 distroless runtime carrying fixed

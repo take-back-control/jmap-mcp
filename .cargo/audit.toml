@@ -1,0 +1,5 @@
+# cargo audit ignores, kept in step with [advisories].ignore in deny.toml
+# (reasons there). RUSTSEC-2026-0457 and RUSTSEC-2026-0462: the rmcp OAuth
+# client (`auth`) and Streamable HTTP client transports are not compiled.
+[advisories]
+ignore = ["RUSTSEC-2026-0457", "RUSTSEC-2026-0462"]
