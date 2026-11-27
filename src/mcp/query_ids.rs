@@ -72,11 +72,11 @@ pub struct QueryEmailIdsParams {
 /// question the caller did not ask, and the difference would never appear in
 /// the result.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct UtcDate {
+pub(super) struct UtcDate {
     /// `(year, month, day, hour, minute, second, nanosecond)`. Field order is
     /// most-significant first, so the derived `Ord` is chronological order.
-    instant: (u32, u32, u32, u32, u32, u32, u32),
-    text: String,
+    pub(super) instant: (u32, u32, u32, u32, u32, u32, u32),
+    pub(super) text: String,
 }
 
 /// Nanoseconds is the accepted precision: the comparison above holds exactly
@@ -103,7 +103,7 @@ const MAX_FRACTION_DIGITS: usize = 9;
 /// * seconds 00–59. A leap second is refused: it is only ever `23:59:60Z`, no
 ///   JMAP backend stores a message at one, and half-supporting it would mean
 ///   inventing which side of the boundary it falls on.
-fn validated_utc_date(field: &str, value: &str) -> Result<UtcDate, ErrorData> {
+pub(super) fn validated_utc_date(field: &str, value: &str) -> Result<UtcDate, ErrorData> {
     let invalid = |why: &str| {
         ErrorData::invalid_params(
             format!(
@@ -345,7 +345,7 @@ fn checkpoint_error(message: String) -> ErrorData {
 /// message. Counted in `char`s, never bytes: `String::truncate` at a byte
 /// offset inside a multi-byte character panics, and this process aborts on
 /// panic.
-fn short_token(value: &str) -> String {
+pub(super) fn short_token(value: &str) -> String {
     value.chars().take(64).collect()
 }
 
@@ -511,7 +511,7 @@ fn validated_ids(payload: &Value, query: &IssuedQuery<'_>) -> Result<Vec<String>
 /// as a terminal page; refuse them rather than certify incomplete enumeration.
 /// Continuation uses the validated server position plus the actual returned
 /// count, never the requested limit: a smaller backend cap would skip ids.
-fn page_from_payload(
+pub(super) fn page_from_payload(
     payload: &Value,
     query: &IssuedQuery<'_>,
     fingerprint: String,
@@ -635,10 +635,10 @@ fn page_from_payload(
 /// The window this call actually asked the backend for. The response is
 /// checked against it rather than against the raw arguments, so a default that
 /// changes cannot quietly change what counts as a consistent answer.
-struct IssuedQuery<'a> {
-    account_id: &'a str,
-    position: u32,
-    limit: u32,
+pub(super) struct IssuedQuery<'a> {
+    pub(super) account_id: &'a str,
+    pub(super) position: u32,
+    pub(super) limit: u32,
 }
 
 #[tool_router(router = query_ids_router, vis = "pub(crate)")]
