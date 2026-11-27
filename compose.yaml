@@ -1,6 +1,6 @@
 services:
   jmap-mcp:
-    image: forge.oddie.app/jlxq0/jmap-mcp:v0.4.0
+    image: forge.oddie.app/jlxq0/jmap-mcp:v0.4.1
     platform: linux/amd64
     restart: unless-stopped
     env_file:

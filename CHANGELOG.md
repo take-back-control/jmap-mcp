@@ -2,6 +2,12 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## 0.4.1 — 2026-11-27
+
+### Security
+
+- Runtime base `gcr.io/distroless/cc-debian13:nonroot` moves to the Debian 13.8 build, which fixes CVE-2026-85091 (zlib, heap overflow in `gz_vacate()`) and CVE-2026-124851 (zstd, uninitialised buffer). The v0.4.0 image failed the final Trivy image scan on both and must not be deployed.
+
 ## 0.4.0 — 2026-11-27
 
 Includes the 0.3.2 security fixes below (0.3.2 was never tagged).
