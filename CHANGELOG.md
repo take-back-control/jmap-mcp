@@ -2,7 +2,11 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
-## Unreleased
+## 0.4.0 — 2026-11-27
+
+Includes the 0.3.2 security fixes below (0.3.2 was never tagged).
+
+### Added
 
 - Add read-only `list_emails_since`: up to 200 compact headers per call for a
   `received_after` window (`Email/query` + `Email/get`) or for what changed
