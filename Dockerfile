@@ -30,7 +30,7 @@ RUN cargo build --release --locked
 # which we need for HTTPS to Logto (JWKS) and Stalwart (JMAP).
 # Debian 13 carries the patched OpenSSL package; the current Debian 12
 # distroless tag still contains CVE-2026-84782. Keep the final image scan gate.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 
 # Release workflows always pass the tag's version. This default is a
 # deliberate placeholder: a stale real version would silently mislabel

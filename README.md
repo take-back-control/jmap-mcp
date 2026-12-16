@@ -312,7 +312,7 @@ curl http://127.0.0.1:3000/health
 The release pipeline publishes to:
 
 ```text
-forge.oddie.app/jlxq0/jmap-mcp:v0.4.2
+forge.oddie.app/jlxq0/jmap-mcp:v0.4.3
 ```
 
 Require successful tag CI, final-image vulnerability scanning and the immutable
@@ -329,14 +329,14 @@ verify a real mirrored tag and successful GitHub release before using GHCR.
 > `--platform linux/amd64` to run it there under emulation:
 >
 > ```sh
-> docker pull --platform linux/amd64 forge.oddie.app/jlxq0/jmap-mcp:v0.4.2
+> docker pull --platform linux/amd64 forge.oddie.app/jlxq0/jmap-mcp:v0.4.3
 > ```
 
 For a direct container invocation:
 
 ```sh
 docker run --rm -p 3000:3000 --env-file .env \
-  forge.oddie.app/jlxq0/jmap-mcp:v0.4.2
+  forge.oddie.app/jlxq0/jmap-mcp:v0.4.3
 ```
 
 Expose port 3000 through HTTPS and configure the MCP client with:
