@@ -6,6 +6,16 @@ to Stalwart. Stateless. See `memory/` notes for deploy/auth wiring.
 
 ## Known Pitfalls
 
+- **ChatGPT needs RFC 9207 `iss` and an allowlisted stable callback (2026-12-16).**
+  ChatGPT registers through `/register` with one redirect URI. It uses the
+  stable `https://chatgpt.com/connector_platform_oauth_redirect` only when the
+  AS metadata advertises `authorization_response_iss_parameter_supported: true`
+  and `/oauth/callback` returns our `iss` on success and error; otherwise it
+  picks a per-connection `https://chatgpt.com/connector/oauth/{callback_id}`.
+  A plain-text 400 from `/register` surfaces in ChatGPT only as a generic
+  "settings rejected": keep the RFC 7591 JSON `invalid_redirect_uri` body and the
+  `rejected redirect_uri` log line. Never forward the upstream IdP's `iss`.
+
 - **2026-10-29: JMAP draft content is immutable, and a successful create is
   not a successful replacement.** RFC 8621 permits only mailbox/keyword
   updates on an existing Email. Replacing a draft needs a new Email, readback
