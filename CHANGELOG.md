@@ -2,6 +2,12 @@
 
 All notable changes are recorded here. The project uses semantic version tags.
 
+## 0.4.3 — 2026-12-16
+
+### Security
+
+- Runtime base `gcr.io/distroless/cc-debian13:nonroot` moves to the current build, fixing CVE-2026-136270 (glibc), CVE-2026-107494 and CVE-2026-124709 (OpenSSL). The v0.4.2 image failed the final Trivy image scan on these and must not be deployed; 0.4.3 carries the same code.
+
 ## 0.4.2 — 2026-12-16
 
 ### Security
