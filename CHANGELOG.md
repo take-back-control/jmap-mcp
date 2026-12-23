@@ -1,0 +1,64 @@
+# Changelog
+
+All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
+
+## [0.5.0] - 2026-12-23
+
+### Before you upgrade
+
+- Set `JMAP_MCP_TRUSTED_PROXY_HOPS=2` if two proxies stand in front of the server and you relied on the default. The default is now 1 instead of 2; a wrong value records the wrong client IP.
+- Name every alias you send from in `JMAP_MCP_EXTRA_FROM_ADDRESSES`, as `owner@domain=alias@domain`. Aliases are no longer looked up in Stalwart, and an entry without an owner is ignored.
+- Set `JMAP_MCP_ALLOWED_ORIGINS` if a browser client on another origin calls `/mcp`. The value replaces the default, which is the origin of `JMAP_MCP_RESOURCE_URL` plus loopback.
+- If `RUST_LOG` sets a global level, add the two `rmcp` filters, for example `RUST_LOG=info,rmcp=warn,rmcp::service=error`. Otherwise session ids and tool errors, which can contain addresses and URLs, reach the log.
+- Delete `JMAP_MCP_LOGTO_CLIENT_ID` and `JMAP_MCP_LOGTO_CLIENT_SECRET` if you set them. They never had an effect.
+
+### Security
+
+- Updated the MCP library (rmcp 3.9) to a version without known vulnerabilities.
+- An MCP session can only be used by the user who opened it. Another user's token with the same session id gets 404.
+- `/mcp` checks the browser `Origin` header and answers a foreign origin with 403. Requests without `Origin` still pass.
+- Anonymous requests to `/authorize` can no longer disturb the logins of others: the login state is signed and travels in the URL instead of filling a table on the server.
+- Logs no longer contain query strings (such as the OAuth code), mailbox addresses, email ids, raw redirect URIs or, by default, session ids and tool errors. The audit log has `user_hash` and `resource_hash` instead.
+- `send_email_with_url_attachment` also refuses IPv6 addresses that lead to a private IPv4 address (NAT64, 6to4), site-local IPv6 and 192.0.0.0/24.
+- Attachment content types are escaped like filenames before they reach the model.
+- An unreadable `Mcp-Session-Id` header no longer skips the limit on new sessions.
+- `/token` responses carry `Cache-Control: no-store` and `Pragma: no-cache`.
+
+### Added
+
+- One WARN line for each 401 and 429 the server itself answers, and the metric `jmap_mcp_initialize_refusals_total` for new sessions refused by the per-user limit.
+
+### Changed
+
+- `initialize` with protocol version 2026-07-28 is answered with 2025-11-25.
+- A `/mcp` POST without a session that is not `initialize` gets 400 instead of 422.
+- Every tool declares all four MCP annotation hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`); several were corrected.
+- `/authorize`, `/oauth/callback` and `/token` errors are RFC 6749 JSON (`error`, `error_description`).
+- `/register` without a usable `redirect_uris` answers `400 invalid_redirect_uri` instead of `201`.
+- The "ingress chain length" line, which helps to find the right `JMAP_MCP_TRUSTED_PROXY_HOPS`, is logged at DEBUG instead of INFO.
+
+### Removed
+
+- Five tools: `upload_blob_from_url` (no other tool accepted its result), `set_flag` and `unset_flag` (use `set_keyword` and `unset_keyword`, for example with `$flagged`), `get_profile` (use `get_identities`) and `verify_session` (use `list_mailboxes`).
+- `quota_used_bytes` and `quota_max_bytes` in the result of `get_account_info`. They were always null.
+- The `in_reply_to` field in the result of `reply_email`. It repeated the sender's Message-ID without escaping it.
+- The metrics `jmap_mcp_active_clients` and `jmap_mcp_setup_events_total`. Nothing ever set them.
+
+### Fixed
+
+- The five tools that send, reply or forward refuse unknown arguments. Before, an argument the tool does not have, such as `attachments` on `send_email`, was ignored and the email went out without it.
+- `forward_email` forwards the attachments and inline images of the original. Before, they were dropped without a word.
+- `forward_email` refuses an email whose text is over 512 KiB. Before, it sent a cut-off copy without saying so.
+- The server introduces itself as `jmap-mcp` with its own version instead of as `rmcp`.
+- `set_vacation_response` clears the subject and HTML text of an earlier response, and its dates when you leave them out. Before, an old end date could keep the new response from being sent.
+- `empty_trash` and `empty_spam` work on mailboxes with more than 500 emails.
+- `empty_trash` and `empty_spam` keep emails that are also in another mailbox: they only leave the emptied one and are counted in `kept_in_other_mailboxes`. Before, they were deleted everywhere.
+- The tools that move, flag or delete emails list each refused id with the reason in `failed`, and return an error when every id was refused. Before, they reported success.
+- `reply_email` answers to the `Reply-To` address when the original has one. With `reply_to_all`, your own address and duplicates are left out, and Cc recipients stay in Cc.
+- When a send fails after the server may have accepted it, the tools that send, reply or forward say so and return `retry_safe: false`. When the server refuses the message itself, they return the id of the message left in Drafts.
+- On SIGTERM, running requests get up to 8 seconds to finish instead of being cut off.
+- `read_email`, `read_thread`, `get_emails` and `forward_email` include the whole body when it has several parts, such as text after an inline image. Before, everything after the first part was lost.
+- `read_email` returns `body_html: null` for a text-only email instead of repeating the text.
+- `forward_email` sends an HTML-only email as HTML instead of as plain text full of tags.
+- Valid tokens no longer get 401 while Logto's signing keys are being fetched, or during an outage of up to one hour. A token whose key cannot be checked gets 500 instead of 401 `invalid_token`.
+- Clients that send `server/discover` before `initialize` use one slot of the new-session limit per connect instead of two.
