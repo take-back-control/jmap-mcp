@@ -12,6 +12,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- The server is compiled for speed instead of size, so requests need less computing time and the program is larger.
 - `set_vacation_response` names its dates `from_date` and `to_date`, like `get_vacation_response`, and returns them. `start_date` and `end_date` still work. Unknown arguments are refused; before, a wrong name cleared the end date without an error.
 - `read_thread` downloads only the emails it returns, so a long thread is faster and threads of more than 500 emails can be read. An unknown thread id is an error that says so.
 - `read_email` and `read_thread` return `body_truncated`, and `read_email` also `body_html_truncated`, when a body was cut.
