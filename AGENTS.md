@@ -41,7 +41,7 @@ Name the toolchain: `RUSTUP_TOOLCHAIN` and some version managers override
 ## Untrusted input
 
 - Every field a sender controls is untrusted: body, subject, display names,
-  previews, attachment names and types, `Message-ID`, `In-Reply-To`,
+  previews, attachment names and types, `Reply-To`, `Message-ID`, `In-Reply-To`,
   `References`. Escape it and include it in `suspicious`. Judge the raw text,
   then escape.
 - Never call `String::truncate` with a byte offset on such text. It panics inside
@@ -49,9 +49,13 @@ Name the toolchain: `RUSTUP_TOOLCHAIN` and some version managers override
   `truncate_at_char_boundary`.
 - URL fetches pin the address that was checked and bypass proxies. A second DNS
   lookup, or a proxy doing it, would defeat the check.
+- Show the caller where a reply will go: `Reply-To` can differ from `From`.
+- A body that was cut needs a flag in the result, also when the server cut it.
 
 ## Limits and logs
 
+- A caller who is not authenticated yet needs a limit before a request goes to
+  Stalwart. Stalwart sees only the address of this server.
 - A map that callers can grow needs a hard cap. Removing expired entries is not a
   bound. Test it with more entries than the cap.
 - The audit log carries hashes, never addresses or ids. `token_hash` names a
@@ -69,6 +73,7 @@ Name the toolchain: `RUSTUP_TOOLCHAIN` and some version managers override
 - Compare a `queryState` only together with the fingerprint of its query. Compare
   `UTCDate` values as times, not as text.
 - A tool that acts on a whole mailbox repeats until a query comes back empty.
+- Apply a limit before bodies are fetched, not to the response.
 - `Email/set` `destroy` removes an email from every mailbox it is in.
 - `Foo/set` reports refusals in `notCreated`, `notUpdated` or `notDestroyed`, not
   as an error. Pass them on.
@@ -93,6 +98,9 @@ Name the toolchain: `RUSTUP_TOOLCHAIN` and some version managers override
 
 - A new or changed argument needs a new look at the description of its tool.
   The schema must state the same bounds as the code.
+- A tool that writes refuses unknown arguments when a dropped one would change
+  the result, and uses the field names of the tool that reads the same setting.
+- An error after part of the work is done says how much was done.
 - Set all four annotation hints. Tests compare them with `EXPECTED_TOOL_HINTS` and
   the README table.
 - Test through the router (`call_tool`), so a dropped error is seen. Clone the

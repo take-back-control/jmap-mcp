@@ -50,7 +50,8 @@ returned as an error, never as a fallback.
 | `ids` | yes | 1–100 Email ids; duplicates are fetched once |
 | `max_body_bytes` | no | per-message text cap, `1024`–`262144` (default `32768`) |
 
-One `Email/get` returns, per message, the envelope, `mailbox_ids`, `keywords`,
+One `Email/get` returns, per message, the envelope (with `reply_to`, where
+`reply_email` would send the answer), `mailbox_ids`, `keywords`,
 the plain-text body (wrapped, with `body_truncated` when it was cut) and
 attachment metadata. No HTML body; `read_email` still returns that. Results keep
 the order of `ids`; ids the server does not have are listed in `not_found`.

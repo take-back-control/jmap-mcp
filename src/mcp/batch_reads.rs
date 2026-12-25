@@ -60,6 +60,7 @@ const FULL_PROPERTIES: &[&str] = &[
     "threadId",
     "mailboxIds",
     "from",
+    "replyTo",
     "to",
     "cc",
     "subject",
@@ -666,6 +667,8 @@ pub struct BatchEmail {
     pub thread_id: Option<String>,
     pub mailbox_ids: Vec<String>,
     pub from: Vec<String>,
+    /// Where `reply_email` sends the answer. Empty when it goes to `from`.
+    pub reply_to: Vec<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub subject: Option<String>,
@@ -676,7 +679,7 @@ pub struct BatchEmail {
     /// The body was cut at `max_body_bytes`, by the server or here.
     pub body_truncated: bool,
     pub attachments: Vec<AttachmentSummary>,
-    /// Body, envelope or attachment names matched injection heuristics.
+    /// Body, envelope, attachment names or types matched injection heuristics.
     pub suspicious: bool,
     pub untrusted_content: bool,
 }
@@ -754,13 +757,6 @@ fn get_emails_args(account_id: &str, req: &GetRequest) -> Value {
     })
 }
 
-/// Whether the server reports any text part as cut short by
-/// `maxBodyValueBytes` (RFC 8621 §4.1.4 `isTruncated`).
-pub(super) fn text_body_server_truncated(email: &Value) -> bool {
-    body_parts(email, "textBody")
-        .any(|(_, value)| value.get("isTruncated").and_then(Value::as_bool) == Some(true))
-}
-
 /// One whole message, judged and sanitised the way `read_email` does it.
 fn batch_email(email: &Value, id: &str, max_body_bytes: u32) -> BatchEmail {
     let mut raw_body = extract_text_body(email);
@@ -768,6 +764,7 @@ fn batch_email(email: &Value, id: &str, max_body_bytes: u32) -> BatchEmail {
     // not, and never cuts inside a UTF-8 character.
     let cut_here = truncate_at_char_boundary(&mut raw_body, max_body_bytes as usize);
     let raw_from = addrs(email, "from");
+    let raw_reply_to = addrs(email, "replyTo");
     let raw_to = addrs(email, "to");
     let raw_cc = addrs(email, "cc");
     let raw_subject = str_field(email, "subject");
@@ -782,24 +779,22 @@ fn batch_email(email: &Value, id: &str, max_body_bytes: u32) -> BatchEmail {
         .and_then(Value::as_array)
         .map(|a| a.iter().collect())
         .unwrap_or_default();
-    let raw_names: Vec<String> = attachments_raw
-        .iter()
-        .filter_map(|att| str_field(att, "name"))
-        .collect();
     let envelope_suspicious = external_texts_suspicious(
         raw_from
             .iter()
+            .chain(&raw_reply_to)
             .chain(&raw_to)
             .chain(&raw_cc)
             .map(String::as_str)
             .chain(raw_subject.as_deref())
-            .chain(raw_names.iter().map(String::as_str)),
+            .chain(attachment_texts(email)),
     );
     BatchEmail {
         id: id.to_owned(),
         thread_id: str_field(email, "threadId"),
         mailbox_ids: mailbox_ids_of(email),
         from: sanitize_external_list(raw_from),
+        reply_to: sanitize_external_list(raw_reply_to),
         to: sanitize_external_list(raw_to),
         cc: sanitize_external_list(raw_cc),
         subject: raw_subject.map(|s| crate::content_sandbox::sanitize_external_text(&s)),
@@ -958,7 +953,9 @@ impl JmapMcpService {
     #[tool(
         description = "Read up to 100 emails by id in one call: headers, plain-text body \
                        (capped per message at `max_body_bytes`, default 32 KiB, \
-                       `body_truncated` says when it was cut) and attachment metadata. No \
+                       `body_truncated` says when it was cut) and attachment metadata. \
+                       `reply_to` is where `reply_email` sends the answer when it is not \
+                       empty; it can differ from `from`. No \
                        HTML body; use `read_email` for that. Ids the server does not have \
                        come back in `not_found`. Read-only; marks nothing as read. \
                        SECURITY: `body_text` wraps message text in \

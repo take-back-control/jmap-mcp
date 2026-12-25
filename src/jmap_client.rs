@@ -187,6 +187,11 @@ impl JmapClient {
         Ok(session)
     }
 
+    /// Whether [`Self::session_for`] would answer without asking Stalwart.
+    pub fn has_cached_session(&self, token: &str) -> bool {
+        self.session_lookup(&hash_token(token)).is_some()
+    }
+
     /// Primary mail account id for this token (from the cached session).
     pub async fn account_id(&self, token: &str) -> Result<String, JmapError> {
         let session = self.session_for(token).await?;

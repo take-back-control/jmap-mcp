@@ -251,6 +251,12 @@ impl LogtoValidationClient {
         Ok(Some(identity))
     }
 
+    /// Accept `token` as `identity` without a signature.
+    #[cfg(test)]
+    pub fn accept(&self, token: &str, identity: &AuthenticatedIdentity) {
+        self.cache_insert(hash_token(token), identity, None);
+    }
+
     /// Drop a cached positive validation, forcing re-verification on the
     /// next presentation of this token (used when Stalwart reports the
     /// token is no longer good).

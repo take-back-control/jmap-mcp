@@ -636,8 +636,10 @@ fn external_value_suspicious(value: &Value) -> bool {
 /// that aborts the whole server. A body of `MAX_TEXT_BODY_BYTES - 1` ASCII
 /// bytes followed by a 2-byte char (deliverable by any external sender) hits
 /// exactly that case, so this must be boundary-safe.
-fn truncate_text_body(body: &mut String) {
-    truncate_at_char_boundary(body, MAX_TEXT_BODY_BYTES);
+///
+/// Returns whether anything was cut.
+fn truncate_text_body(body: &mut String) -> bool {
+    truncate_at_char_boundary(body, MAX_TEXT_BODY_BYTES)
 }
 
 /// Cap `body` at `cap` bytes, backing off to the nearest lower UTF-8 char
@@ -679,7 +681,7 @@ fn read_email_get_args(account_id: &str, email_id: &str) -> Value {
     json!({
         "accountId": account_id,
         "ids": [email_id],
-        "properties": ["from","to","cc","subject","receivedAt","keywords",
+        "properties": ["from","replyTo","to","cc","subject","receivedAt","keywords",
                        "threadId","textBody","htmlBody","bodyValues",
                        "attachments"],
         "fetchTextBodyValues": true,
@@ -695,6 +697,8 @@ struct HtmlBodyRead {
     escaped: Option<String>,
     /// Verdict on the **raw** markup, before escaping.
     suspicious: bool,
+    /// The markup was cut, by the server or here.
+    truncated: bool,
 }
 
 /// Extract, cap, judge and escape the HTML part in one call.
@@ -706,16 +710,20 @@ fn read_email_html_body(email: &Value, from: Option<&str>, email_id: &str) -> Ht
         return HtmlBodyRead {
             escaped: None,
             suspicious: false,
+            truncated: false,
         };
     };
     // Same byte cap and the same UTF-8-safe truncation as the text part:
     // `String::truncate` at a byte offset panics on a multibyte boundary, and
     // release builds abort.
-    truncate_text_body(&mut html);
+    let cut_here = truncate_text_body(&mut html);
+    let cut_by_server =
+        body_parts(email, "htmlBody").any(|(is_html, value)| is_html && server_truncated(value));
     let suspicious = crate::content_sandbox::evaluate(None, from, Some(email_id), &html).suspicious;
     HtmlBodyRead {
         escaped: Some(crate::content_sandbox::sanitize_external_text(&html)),
         suspicious,
+        truncated: cut_here || cut_by_server,
     }
 }
 
@@ -768,6 +776,29 @@ fn body_parts<'a>(email: &'a Value, list: &str) -> impl Iterator<Item = (bool, &
             let id = part.get("partId").and_then(Value::as_str)?;
             Some((is_html, email.get("bodyValues")?.get(id)?))
         })
+}
+
+/// Whether the server cut this body value at `maxBodyValueBytes`
+/// (RFC 8621 §4.1.4 `isTruncated`).
+fn server_truncated(value: &Value) -> bool {
+    value.get("isTruncated").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether the server cut any text part.
+fn text_body_server_truncated(email: &Value) -> bool {
+    body_parts(email, "textBody").any(|(_, value)| server_truncated(value))
+}
+
+/// The names and content types of all attachments, for the `suspicious` check.
+/// Both come from the sender.
+fn attachment_texts(email: &Value) -> impl Iterator<Item = &str> {
+    email
+        .get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|att| [att.get("name"), att.get("type")])
+        .filter_map(|text| text.and_then(Value::as_str))
 }
 
 const fn capped_email_limit(limit: u32) -> u32 {
@@ -868,9 +899,12 @@ pub struct AttachmentSummary {
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[allow(clippy::struct_excessive_bools)] // independent facts, each a field of the tool result
 pub struct ReadEmailResult {
     pub id: String,
     pub from: Vec<String>,
+    /// Where `reply_email` sends the answer. Empty when it goes to `from`.
+    pub reply_to: Vec<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub subject: Option<String>,
@@ -879,9 +913,13 @@ pub struct ReadEmailResult {
     pub keywords: Vec<String>,
     /// Plain-text body, wrapped + sandboxed against prompt injection.
     pub body_text: String,
+    /// `body_text` is only the start of a longer text.
+    pub body_truncated: bool,
     /// HTML body, or null when the email has none. Role tokens are escaped; it
     /// is not wrapped, because the wrapper would stop it being valid HTML.
     pub body_html: Option<String>,
+    /// `body_html` is only the start of a longer HTML part.
+    pub body_html_truncated: bool,
     /// Heuristic flag: the body looks like a prompt-injection attempt.
     pub suspicious: bool,
     /// Body, envelope fields, and attachment names are external content.
@@ -910,7 +948,8 @@ pub struct SendEmailParams {
     // Not sanitised: the calling agent writes it, not an outside sender.
     #[serde(default)]
     pub body_html: Option<String>,
-    /// Optional Message-ID this email is replying to (sets In-Reply-To).
+    /// Optional single Message-ID this email is replying to (sets
+    /// In-Reply-To); surrounding angle brackets are removed.
     #[serde(default)]
     pub in_reply_to: Option<String>,
 }
@@ -960,7 +999,7 @@ fn build_email_object(
         email_obj["bcc"] = Value::Array(bcc_addrs);
     }
     if let Some(irt) = &params.in_reply_to {
-        email_obj["inReplyTo"] = json!([irt]);
+        email_obj["inReplyTo"] = json!([compose::message_id(irt)?]);
     }
     Ok(email_obj)
 }
@@ -1267,7 +1306,10 @@ impl JmapMcpService {
         description = "Read full email details (headers, plain-text body, HTML body, \
                        attachments) by id. `body_html` carries the HTML part when the \
                        email has one and is null when it does not; null means no HTML \
-                       part, never a fallback to the text. \
+                       part, never a fallback to the text. Each body is capped at \
+                       256 KiB; `body_truncated` and `body_html_truncated` say when one was \
+                       cut. `reply_to` is where `reply_email` sends the answer when it is \
+                       not empty; it can differ from `from`. \
                        SECURITY: the `body_text` field wraps message text in \
                        `<email:message trust=\"external\">` tags with prompt-injection \
                        tokens escaped. `body_html` is escaped for the same tokens but not \
@@ -1326,9 +1368,10 @@ impl JmapMcpService {
                 .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))?;
 
             let mut raw_body = extract_text_body(&email);
-            truncate_text_body(&mut raw_body);
+            let cut_here = truncate_text_body(&mut raw_body);
 
             let raw_from = addrs(&email, "from");
+            let raw_reply_to = addrs(&email, "replyTo");
             let raw_to = addrs(&email, "to");
             let raw_cc = addrs(&email, "cc");
             let raw_subject = str_field(&email, "subject");
@@ -1346,24 +1389,15 @@ impl JmapMcpService {
                 raw_from.first().map(String::as_str),
                 &params.email_id,
             );
-            let raw_attachment_names: Vec<String> = email
-                .get("attachments")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|att| str_field(att, "name"))
-                        .collect()
-                })
-                .unwrap_or_default();
             let envelope_suspicious = external_texts_suspicious(
                 raw_from
                     .iter()
+                    .chain(&raw_reply_to)
                     .chain(&raw_to)
                     .chain(&raw_cc)
                     .map(String::as_str)
                     .chain(raw_subject.as_deref())
-                    .chain(raw_attachment_names.iter().map(String::as_str)),
+                    .chain(attachment_texts(&email)),
             );
             let attachments = email
                 .get("attachments")
@@ -1386,6 +1420,7 @@ impl JmapMcpService {
             structured_result(&ReadEmailResult {
                 id: params.email_id.clone(),
                 from: sanitize_external_list(raw_from),
+                reply_to: sanitize_external_list(raw_reply_to),
                 to: sanitize_external_list(raw_to),
                 cc: sanitize_external_list(raw_cc),
                 subject: raw_subject
@@ -1394,7 +1429,9 @@ impl JmapMcpService {
                 thread_id: str_field(&email, "threadId"),
                 keywords: keywords_of(&email),
                 body_text: verdict.wrapped,
+                body_truncated: cut_here || text_body_server_truncated(&email),
                 body_html: html.escaped,
+                body_html_truncated: html.truncated,
                 suspicious: verdict.suspicious || html.suspicious || envelope_suspicious,
                 untrusted_content: true,
                 attachments,
@@ -1603,6 +1640,38 @@ impl JmapMcpService {
         choose_from_address(&owned, from, preferred, session_email)
     }
 
+    /// Complete the caller's identity from the JMAP session when the token names
+    /// no address: Logto puts `email` in an access token only when it is
+    /// configured to. The From address and the audit notes need one.
+    async fn complete_identity(&self, context: &mut RequestContext<RoleServer>) {
+        let is_address = |s: &String| s.contains('@');
+        let (Some(mut identity), Some(token)) =
+            (identity_from_ctx(context), token_from_ctx(context))
+        else {
+            return;
+        };
+        if identity.email.as_ref().is_some_and(is_address) {
+            return;
+        }
+        // This runs before the tool's own rate-limit check, so a request to
+        // Stalwart needs a slot here as well.
+        if !self.jmap.has_cached_session(&token.header_value())
+            && self.rate_limit_check(context, Category::Read).is_err()
+        {
+            return;
+        }
+        // On an error the tool makes the same call and reports it.
+        let Ok(session) = self.jmap.session_for(&token.header_value()).await else {
+            return;
+        };
+        if let Some(username) = session.username.filter(is_address)
+            && let Some(parts) = context.extensions.get_mut::<http::request::Parts>()
+        {
+            identity.email = Some(username);
+            parts.extensions.insert(identity);
+        }
+    }
+
     /// Spawn a fire-and-forget audit note for a write tool, if the caller
     /// has designated an audit mailbox. Skips rate-limit and authentication
     /// errors, for which an audit write would only repeat the failure.
@@ -1670,9 +1739,10 @@ impl ServerHandler for JmapMcpService {
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        mut context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         refuse_session_less(&context)?;
+        self.complete_identity(&mut context).await;
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         self.tool_router.call(call).await
     }
@@ -1754,6 +1824,23 @@ mod tests {
                 "textBody": [ { "partId": "b", "type": "text/plain" } ]
             })
         );
+    }
+
+    /// JMAP carries Message-IDs without their angle brackets.
+    #[test]
+    fn in_reply_to_is_normalised_like_in_save_draft() {
+        let build = |irt: &str| {
+            let mut params = send_params("t", None);
+            params.in_reply_to = Some(irt.to_owned());
+            build_email_object(&params, "d", &json!({ "email": "a@b.test" }))
+        };
+        for given in ["<abc@example.com>", " abc@example.com "] {
+            assert_eq!(
+                build(given).unwrap()["inReplyTo"],
+                json!(["abc@example.com"])
+            );
+        }
+        assert!(build("<a@x.test> <b@x.test>").is_err());
     }
 
     /// Both bodies go out with distinct part ids, `textBody` naming the plain

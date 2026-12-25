@@ -10,6 +10,7 @@
 //! evicts the least recently seen entry.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -183,12 +184,8 @@ impl InitializeLimiter {
     /// TTL. The global session cap, not this limiter, bounds the pool.
     #[must_use]
     pub fn new(replenish_1_per: Duration, burst: u32) -> Self {
-        let burst = NonZeroU32::new(burst).unwrap_or(NonZeroU32::MIN);
-        let quota = Quota::with_period(replenish_1_per)
-            .unwrap_or_else(|| Quota::per_minute(NonZeroU32::MIN))
-            .allow_burst(burst);
         Self {
-            quota,
+            quota: paced(replenish_1_per, burst),
             bearer: RwLock::new(HashMap::new()),
             sub: RwLock::new(HashMap::new()),
         }
@@ -210,9 +207,62 @@ impl InitializeLimiter {
     }
 }
 
+/// One app-password check per client address is added back in this time.
+#[allow(unknown_lints, clippy::duration_suboptimal_units)] // see above
+pub const APP_PASSWORD_REFILL_INTERVAL: Duration = Duration::from_secs(60);
+/// App-password checks one client address may cause in a short burst.
+pub const APP_PASSWORD_BURST: u32 = 10;
+/// The same for all addresses together, so that many addresses cannot be used
+/// to guess passwords quickly.
+const APP_PASSWORD_GLOBAL_REFILL_INTERVAL: Duration = Duration::from_secs(10);
+const APP_PASSWORD_GLOBAL_BURST: u32 = 60;
+
+/// Paces the app passwords that are sent to Stalwart for checking. The caller
+/// is still anonymous at that point, so [`Limiter`] does not apply, and
+/// Stalwart sees every wrong password coming from this server's address.
+#[derive(Debug)]
+pub struct AppPasswordLimiter {
+    per_client: BucketMap,
+    global: Bucket,
+}
+
+impl AppPasswordLimiter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            per_client: RwLock::new(HashMap::new()),
+            global: RateLimiter::direct(paced(
+                APP_PASSWORD_GLOBAL_REFILL_INTERVAL,
+                APP_PASSWORD_GLOBAL_BURST,
+            )),
+        }
+    }
+
+    /// `client` is `None` when the address is unknown; those share one bucket.
+    /// A client that is over its own limit does not use up the global one.
+    pub fn check(&self, client: Option<IpAddr>) -> Result<(), RateLimited> {
+        let key = client.map_or_else(String::new, |ip| ip.to_string());
+        let quota = paced(APP_PASSWORD_REFILL_INTERVAL, APP_PASSWORD_BURST);
+        let bucket = get_or_insert_with_quota(&self.per_client, &key, quota);
+        if bucket.check().is_err() || self.global.check().is_err() {
+            return Err(RateLimited);
+        }
+        Ok(())
+    }
+}
+
+/// A burst of `burst`, then one more every `replenish_1_per`.
+fn paced(replenish_1_per: Duration, burst: u32) -> Quota {
+    Quota::with_period(replenish_1_per)
+        .unwrap_or_else(|| Quota::per_minute(NonZeroU32::MIN))
+        .allow_burst(NonZeroU32::new(burst).unwrap_or(NonZeroU32::MIN))
+}
+
 #[cfg(test)]
 #[allow(unknown_lints, clippy::unwrap_used, clippy::duration_suboptimal_units)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
 
     #[test]
@@ -285,6 +335,28 @@ mod tests {
         assert!(l.check("h", None).is_err());
         // Different bearer → fresh bucket.
         l.check("h2", None).unwrap();
+    }
+
+    #[test]
+    fn app_password_checks_are_limited_per_client_and_in_total() {
+        let l = AppPasswordLimiter::new();
+        let ip = |n: u32| Some(IpAddr::V4(Ipv4Addr::from(n)));
+        for _ in 0..APP_PASSWORD_BURST {
+            l.check(ip(0)).unwrap();
+        }
+        for _ in 0..1000 {
+            assert!(l.check(ip(0)).is_err());
+        }
+        // Another client is unaffected, until all of them together are over.
+        for n in 1..=APP_PASSWORD_GLOBAL_BURST - APP_PASSWORD_BURST {
+            l.check(ip(n)).unwrap();
+        }
+        assert!(l.check(ip(9999)).is_err());
+
+        for n in 0..=u32::try_from(LIMITER_KEY_CAP).unwrap() {
+            let _ = l.check(ip(n));
+        }
+        assert_eq!(l.per_client.read().unwrap().len(), LIMITER_KEY_CAP);
     }
 
     #[test]

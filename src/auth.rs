@@ -4,10 +4,11 @@
 //! `AuthenticatedIdentity` + raw `AccessToken` to the request extensions so
 //! downstream handlers (and the rmcp tool layer) can read them.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -19,6 +20,7 @@ use crate::config::Config;
 use crate::last_used::{self, LastUsedTracker};
 use crate::logto_oidc::LogtoValidationClient;
 use crate::oauth_metadata::{www_authenticate_header, www_authenticate_invalid_token};
+use crate::rate_limit::{APP_PASSWORD_REFILL_INTERVAL, AppPasswordLimiter};
 
 /// Which credential the caller presented, and therefore which one this server
 /// is holding.
@@ -115,6 +117,8 @@ pub struct AuthState {
     /// Used only to validate a Stalwart app password, by asking Stalwart. The
     /// JWT path never touches it.
     pub jmap: crate::jmap_client::JmapClient,
+    /// Applies to app passwords Stalwart has not accepted yet.
+    pub app_password_limiter: Arc<AppPasswordLimiter>,
 }
 
 /// Middleware plugged in via `axum::middleware::from_fn_with_state`.
@@ -202,7 +206,6 @@ pub async fn bearer_auth(
 /// the deployment rather than of which credential was presented.
 fn record_ingress(state: &AuthState, request: &Request<Body>, token_hash: &str) {
     let xff_raw = request.headers().get("x-forwarded-for");
-    let xff = xff_raw.and_then(|v| v.to_str().ok());
     // Count only, never the entries: they are sender-influenced and identify
     // people. The count is what `trusted_proxy_hops` must agree with, and
     // nothing else reports the chain length the pod actually sees.
@@ -211,8 +214,26 @@ fn record_ingress(state: &AuthState, request: &Request<Body>, token_hash: &str) 
         trusted_proxy_hops = state.config.trusted_proxy_hops,
         "ingress chain length"
     );
-    let client_ip = last_used::parse_client_ip(xff, state.config.trusted_proxy_hops);
-    state.last_used.record(token_hash, client_ip);
+    state
+        .last_used
+        .record(token_hash, forwarded_client_ip(state, request));
+}
+
+fn forwarded_client_ip(state: &AuthState, request: &Request<Body>) -> Option<IpAddr> {
+    let xff = request.headers().get("x-forwarded-for");
+    last_used::parse_client_ip(
+        xff.and_then(|v| v.to_str().ok()),
+        state.config.trusted_proxy_hops,
+    )
+}
+
+/// The address to limit app-password checks by: the one the trusted proxies
+/// report, otherwise the peer of the connection.
+fn limited_client_ip(state: &AuthState, request: &Request<Body>) -> Option<IpAddr> {
+    forwarded_client_ip(state, request).or_else(|| {
+        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
+        Some(peer.0.ip())
+    })
 }
 
 /// The `Basic` path: a Stalwart app password, validated by Stalwart.
@@ -234,6 +255,31 @@ async fn app_password_auth(
     let token = AccessToken::basic(secret);
     let token_hash = audit::token_hash(token.secret());
     let is_introspect_path = request.uri().path() == "/token/introspect";
+
+    // Before Stalwart is asked: it counts wrong passwords against this server's
+    // address and can block it for everybody.
+    if !state.jmap.has_cached_session(&token.header_value())
+        && state
+            .app_password_limiter
+            .check(limited_client_ip(&state, &request))
+            .is_err()
+    {
+        crate::http_log::rejection(
+            StatusCode::TOO_MANY_REQUESTS,
+            request.method(),
+            request.uri().path(),
+            "app_password_attempts_exhausted",
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(
+                header::RETRY_AFTER,
+                APP_PASSWORD_REFILL_INTERVAL.as_secs().to_string(),
+            )],
+            "too many app password attempts\n",
+        )
+            .into_response();
+    }
 
     match state.jmap.session_for(&token.header_value()).await {
         Ok(session) if session.is_authenticated() => {

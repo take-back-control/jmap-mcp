@@ -10,6 +10,8 @@ use base64::Engine as _;
 
 mod drafts;
 
+pub(super) use drafts::message_id;
+
 // ----- parameter + result types -----
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -38,6 +40,7 @@ pub struct SendWithAttachmentsParams {
     /// Plain-text body.
     pub body_text: String,
     /// Files to attach. Each is base64-decoded and uploaded as a JMAP blob.
+    /// About 3 MB in total, because a whole request may be at most 4 MiB.
     pub attachments: Vec<AttachmentInput>,
 }
 
@@ -70,6 +73,10 @@ pub struct ReplyEmailParams {
 pub struct ReplyEmailResult {
     pub reply_email_id: String,
     pub submission_id: String,
+    /// Where the reply went. Names and addresses come from the original email
+    /// and are untrusted.
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -164,7 +171,9 @@ impl JmapMcpService {
     /// Send a plain-text email with one or more attachments.
     #[tool(
         description = "Send a plain-text email with attachments. Each attachment is base64-decoded, \
-                       uploaded as a blob, attached to a draft, submitted, and the copy moved to Sent.",
+                       uploaded as a blob, attached to a draft, submitted, and the copy moved to Sent. \
+                       All attachments together can be about 3 MB (a request may be at most 4 MiB); \
+                       for a larger file use `send_email_with_url_attachment`.",
         annotations(
             title = "Send email with attachments",
             read_only_hint = false,
@@ -291,7 +300,9 @@ impl JmapMcpService {
     #[tool(
         description = "Reply to an email by id. Auto-fills To (Reply-To, or the original \
                        sender; plus all other recipients when reply_to_all), subject (`Re: ...`), and threading headers, \
-                       then sends and files the copy in Sent.",
+                       then sends and files the copy in Sent. Reply-To can differ from the sender: \
+                       compare `reply_to` with `from` in `read_email` first. The result names the \
+                       `to` and `cc` addresses used.",
         annotations(
             title = "Reply to email",
             read_only_hint = false,
@@ -406,6 +417,8 @@ impl JmapMcpService {
                 email_obj["references"] = Value::Array(references);
             }
 
+            let to = sanitize_external_list(addrs(&email_obj, "to"));
+            let cc = sanitize_external_list(addrs(&email_obj, "cc"));
             let (reply_email_id, submission_id) = self
                 .submit_email(
                     &token.header_value(),
@@ -420,6 +433,8 @@ impl JmapMcpService {
             structured_result(&ReplyEmailResult {
                 reply_email_id,
                 submission_id,
+                to,
+                cc,
             })
         }
         .instrument(span.clone())
@@ -495,7 +510,7 @@ impl JmapMcpService {
                     ],
                 )
                 .await?;
-            if super::batch_reads::text_body_server_truncated(&parent) {
+            if text_body_server_truncated(&parent) {
                 return Err(ErrorData::invalid_params(
                     "the email is too large to forward completely: its text is over 512 KiB",
                     None,
@@ -1059,6 +1074,16 @@ mod tests {
         use wiremock::ResponseTemplate;
 
         let server = mock_jmap(None).await;
+        let sent = json!({ "methodResponses": [
+            ["Email/set", { "created": { "draft": { "id": "E2" } } }, "e"],
+            ["EmailSubmission/set", { "created": { "sub": { "id": "S1" } } }, "s"]
+        ] });
+        answer(
+            &server,
+            "EmailSubmission/set",
+            ResponseTemplate::new(200).set_body_json(sent),
+        )
+        .await;
         answer(
             &server,
             "replyTo",
@@ -1072,12 +1097,20 @@ mod tests {
             ] })),
         )
         .await;
-        call_tool(
+        let out = call_tool(
             harness_config(&server.uri()),
             "reply_email",
             json!({ "email_id": "E1", "reply_to_all": true, "body": "hi" }),
         )
         .await;
+        assert_eq!(
+            out["result"]["structuredContent"],
+            json!({
+                "reply_email_id": "E2", "submission_id": "S1",
+                "to": ["ticket@shop.test", "amy@x.test"], "cc": ["cc@x.test"]
+            }),
+            "{out}"
+        );
 
         let requests = server.received_requests().await.unwrap();
         let sent: Value = requests.last().unwrap().body_json().unwrap();

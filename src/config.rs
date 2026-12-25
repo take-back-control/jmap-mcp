@@ -7,7 +7,7 @@
 //! we forbid `unsafe_code` at the crate root, so this split is the clean
 //! way to keep both invariants.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
@@ -218,12 +218,14 @@ fn resolve_metrics_bind_addr(
     explicit_addr: Option<&str>,
     pod_ip: Option<&str>,
 ) -> Result<SocketAddr> {
-    let addr_str: String = explicit_addr.map_or_else(
-        || pod_ip.map_or_else(|| "127.0.0.1:9090".to_owned(), |ip| format!("{ip}:9090")),
-        str::to_owned,
-    );
-    SocketAddr::from_str(&addr_str)
-        .with_context(|| format!("invalid {ENV_METRICS_BIND_ADDR}: {addr_str}"))
+    if let Some(addr) = explicit_addr {
+        return SocketAddr::from_str(addr)
+            .with_context(|| format!("invalid {ENV_METRICS_BIND_ADDR}: {addr}"));
+    }
+    let ip = pod_ip.map_or(Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)), |ip| {
+        IpAddr::from_str(ip).with_context(|| format!("invalid {ENV_POD_IP}: {ip}"))
+    })?;
+    Ok(SocketAddr::new(ip, 9090))
 }
 
 fn require_env(key: &str) -> Result<String> {
@@ -660,6 +662,14 @@ mod tests {
                 .to_string(),
             "10.0.0.5:9090"
         );
+        assert_eq!(
+            resolve_metrics_bind_addr(None, Some("fd00:10:244::5"))
+                .unwrap()
+                .to_string(),
+            "[fd00:10:244::5]:9090"
+        );
+        let err = resolve_metrics_bind_addr(None, Some("pod")).unwrap_err();
+        assert!(err.to_string().contains("POD_IP"), "{err}");
         assert_eq!(
             resolve_metrics_bind_addr(None, None).unwrap().to_string(),
             "127.0.0.1:9090"

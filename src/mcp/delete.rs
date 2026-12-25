@@ -292,6 +292,34 @@ impl JmapMcpService {
             destroyed_count: 0,
             kept_in_other_mailboxes: 0,
         };
+        match self
+            .empty_in_batches(token, account_id, mailbox_id, &mut total)
+            .await
+        {
+            Ok(()) => Ok(total),
+            Err(mut e) => {
+                if total.destroyed_count + total.kept_in_other_mailboxes > 0 {
+                    e.message = format!(
+                        "{}. Before this error, {} emails were permanently destroyed and {} were \
+                         only removed from this mailbox",
+                        e.message, total.destroyed_count, total.kept_in_other_mailboxes
+                    )
+                    .into();
+                    e.data = serde_json::to_value(&total).ok();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The batches of [`Self::empty_mailbox`]. `total` is right on an error too.
+    async fn empty_in_batches(
+        &self,
+        token: &str,
+        account_id: &str,
+        mailbox_id: &str,
+        total: &mut EmptyMailboxResult,
+    ) -> Result<(), ErrorData> {
         loop {
             let resps = self
                 .jmap
@@ -331,7 +359,7 @@ impl JmapMcpService {
                 .as_array()
                 .map_or(0, Vec::len);
             if queried == 0 {
-                return Ok(total);
+                return Ok(());
             }
             let mut destroy = Vec::new();
             let mut update = serde_json::Map::new();
@@ -371,6 +399,8 @@ impl JmapMcpService {
             let kept = outcome["updated"]
                 .as_object()
                 .map_or(0, serde_json::Map::len);
+            total.destroyed_count += u32::try_from(destroyed).unwrap_or(u32::MAX);
+            total.kept_in_other_mailboxes += u32::try_from(kept).unwrap_or(u32::MAX);
             if destroyed + kept != queried {
                 return Err(ErrorData::internal_error(
                     format!(
@@ -380,8 +410,6 @@ impl JmapMcpService {
                     None,
                 ));
             }
-            total.destroyed_count += u32::try_from(destroyed).unwrap_or(u32::MAX);
-            total.kept_in_other_mailboxes += u32::try_from(kept).unwrap_or(u32::MAX);
         }
     }
 }
@@ -423,7 +451,11 @@ mod tests {
             .await;
         let empty =
             json!([["Email/query", { "ids": [] }, "q"], ["Email/get", { "list": [] }, "g"]]);
-        answer(&server, "Email/query", ok(empty)).await;
+        Mock::given(body_string_contains("\"Email/query\""))
+            .respond_with(ok(empty))
+            .with_priority(2)
+            .mount(&server)
+            .await;
         answer(
             &server,
             "Email/set",
@@ -458,5 +490,29 @@ mod tests {
         let server = trash_server(1, json!({ "destroyed": ["E1"] })).await;
         let out = call_tool(harness_config(&server.uri()), "empty_trash", json!({})).await;
         assert!(out.to_string().contains("partial batch"), "{out}");
+        assert_eq!(out["error"]["data"]["destroyed_count"], 1, "{out}");
+    }
+
+    #[tokio::test]
+    async fn empty_trash_reports_what_is_gone_when_a_later_batch_fails() {
+        let server =
+            trash_server(2, json!({ "destroyed": ["E1"], "updated": { "E2": null } })).await;
+        // The third query, after two complete batches.
+        Mock::given(body_string_contains("\"Email/query\""))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let out = call_tool(harness_config(&server.uri()), "empty_trash", json!({})).await;
+        assert_eq!(
+            out["error"]["data"],
+            json!({ "destroyed_count": 2, "kept_in_other_mailboxes": 2 }),
+            "{out}"
+        );
+        let message = out["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("503") && message.contains("2 emails were permanently"),
+            "{out}"
+        );
     }
 }

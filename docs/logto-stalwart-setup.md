@@ -24,7 +24,11 @@ The following identifiers must remain aligned:
 5. Configure Stalwart's OIDC directory to trust the same Logto issuer, accept
    the jmap-mcp origin as the token audience, and map the token's `username`,
    `email`, or `sub` claim to the mailbox principal.
-6. Confirm that a Logto access token for the resource can discover a JMAP
+6. Optional: add an `email` claim to the access token (Logto Console, Custom
+   JWT). Without it jmap-mcp uses the username of the JMAP session as your
+   address: as the default From of `reply_email` and `forward_email`, and for
+   audit notes. If that username is empty, `set_audit_mailbox` fails.
+7. Confirm that a Logto access token for the resource can discover a JMAP
    session directly:
 
    ```sh

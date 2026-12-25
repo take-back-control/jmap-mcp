@@ -212,7 +212,8 @@ impl JmapMcpService {
                 .unwrap_or_else(|| "application/octet-stream".to_owned());
             let raw_filename = str_field(attachment, "name").unwrap_or_default();
             let filename = crate::content_sandbox::sanitize_external_text(&raw_filename);
-            let suspicious = crate::content_sandbox::external_text_is_suspicious(&raw_filename);
+            let suspicious =
+                external_texts_suspicious([raw_filename.as_str(), content_type.as_str()]);
             let declared_size = attachment.get("size").and_then(Value::as_u64);
 
             // Reject up front if the declared size already exceeds the cap.

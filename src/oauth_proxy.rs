@@ -305,8 +305,8 @@ pub async fn token(State(st): State<OAuthProxyState>, body: String) -> Response 
         .body(form)
         .send()
         .await;
-
-    match resp {
+    // The body can fail after the status has arrived.
+    let answer = match resp {
         Ok(r) => {
             let status = r.status();
             let content_type = r
@@ -315,7 +315,13 @@ pub async fn token(State(st): State<OAuthProxyState>, body: String) -> Response 
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("application/json")
                 .to_owned();
-            let bytes = r.bytes().await.unwrap_or_default();
+            r.bytes().await.map(|bytes| (status, content_type, bytes))
+        }
+        Err(e) => Err(e),
+    };
+
+    match answer {
+        Ok((status, content_type, bytes)) => {
             Response::builder()
                 .status(status)
                 .header(header::CONTENT_TYPE, content_type)
@@ -417,6 +423,32 @@ mod tests {
         assert_eq!(
             oauth_error_of(r).await,
             (StatusCode::BAD_REQUEST, "invalid_request".to_owned())
+        );
+    }
+
+    /// Logto's 200 must not reach the client without its body.
+    #[tokio::test]
+    async fn token_reports_an_upstream_body_that_breaks_off() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let logto = format!("http://{}/oidc", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"access")
+                .await
+                .unwrap();
+        });
+        let st = OAuthProxyState::new(&logto, "https://jmap-mcp.example.test", vec![]);
+        let response = token(
+            State(st),
+            "grant_type=refresh_token&refresh_token=x".to_owned(),
+        )
+        .await;
+        assert_eq!(
+            oauth_error_of(response).await,
+            (StatusCode::BAD_GATEWAY, "server_error".to_owned())
         );
     }
 

@@ -5,10 +5,22 @@
 //! `audit.rs`: never message content, addresses or tokens.
 
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_otlp::WithExportConfig as _;
+use opentelemetry_otlp::tonic_types::transport::ClientTlsConfig;
+use opentelemetry_otlp::{
+    ExporterBuildError, SpanExporter, WithExportConfig as _, WithTonicConfig as _,
+};
 use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::Layer;
+
+fn build_exporter(endpoint: String) -> Result<SpanExporter, ExporterBuildError> {
+    SpanExporter::builder()
+        .with_tonic()
+        .with_endpoint(endpoint)
+        // Used for https:// only. The default config trusts no certificate.
+        .with_tls_config(ClientTlsConfig::new().with_enabled_roots())
+        .build()
+}
 
 /// The OTLP layer, or `None` when the endpoint is unset or the exporter cannot
 /// be built. Tracing never blocks startup. Spans still queued when the process
@@ -27,11 +39,7 @@ where
         ))
         .build();
 
-    let exporter = match opentelemetry_otlp::SpanExporter::builder()
-        .with_tonic()
-        .with_endpoint(endpoint)
-        .build()
-    {
+    let exporter = match build_exporter(endpoint) {
         Ok(e) => e,
         Err(err) => {
             // tracing isn't set up yet so use eprintln — this only fires
@@ -50,4 +58,15 @@ where
 
     let tracer = provider.tracer("jmap-mcp");
     Some(OpenTelemetryLayer::new(tracer))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn http_and_https_collectors_are_accepted() {
+        for endpoint in ["http://otel.example:4317", "https://otel.example:4317"] {
+            let exporter = super::build_exporter(endpoint.to_owned());
+            assert!(exporter.is_ok(), "{endpoint}: {:?}", exporter.err());
+        }
+    }
 }

@@ -162,7 +162,7 @@ fn bare_address(address: &str) -> Result<(), ErrorData> {
     Ok(())
 }
 
-fn message_id(input: &str) -> Result<String, ErrorData> {
+pub fn message_id(input: &str) -> Result<String, ErrorData> {
     let id = input.trim();
     let id = id
         .strip_prefix('<')

@@ -36,6 +36,7 @@ mod telemetry;
 mod token_introspect;
 mod url_safety;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,7 +61,9 @@ use crate::jmap_client::JmapClient;
 use crate::logto_oidc::LogtoValidationClient;
 use crate::mcp::JmapMcpService;
 use crate::oauth_metadata::{authorization_server_metadata, protected_resource_metadata, register};
-use crate::rate_limit::{InitializeLimiter, Limiter, MAX_INITIALIZES_PER_IDENTITY};
+use crate::rate_limit::{
+    AppPasswordLimiter, InitializeLimiter, Limiter, MAX_INITIALIZES_PER_IDENTITY,
+};
 
 /// MCP JSON-RPC requests are small; cap the transport body before rmcp
 /// collects it into memory. Four MiB leaves ample room for batched tool
@@ -97,7 +100,11 @@ async fn main() -> Result<()> {
 async fn serve(listener: TcpListener, app: Router, metrics_listener: TcpListener) -> Result<()> {
     let metrics_app = Router::new().route("/metrics", get(metrics::metrics_handler));
     tokio::select! {
-        result = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()) => result?,
+        result = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal()) => result?,
         // No graceful shutdown here: an idle metrics server would drain at
         // once and end the select while tool calls are still running.
         result = axum::serve(metrics_listener, metrics_app) => result?,
@@ -121,6 +128,7 @@ fn build_app(cfg: Config) -> Result<Router> {
         logto: logto.clone(),
         last_used: last_used::LastUsedTracker::new(),
         jmap: jmap.clone(),
+        app_password_limiter: Arc::new(AppPasswordLimiter::new()),
     };
     let limiter = Arc::new(
         Limiter::new(cfg.rate_limit_reads_per_min, cfg.rate_limit_writes_per_min)
@@ -409,8 +417,6 @@ async fn shutdown_signal() {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::net::SocketAddr;
-
     use axum::body::Body;
     use axum::http::{Request, header};
     use tower::ServiceExt;
@@ -432,12 +438,17 @@ mod tests {
     pub fn router(cfg: Config) -> Router {
         let logto = LogtoValidationClient::new(&cfg.authorization_server, cfg.resource_url.clone())
             .unwrap();
+        router_with(cfg, logto)
+    }
+
+    fn router_with(cfg: Config, logto: LogtoValidationClient) -> Router {
         let jmap = JmapClient::new(&cfg.stalwart_jmap_base_url, None).unwrap();
         let auth_state = AuthState {
             config: cfg.clone(),
             logto: logto.clone(),
             last_used: crate::last_used::LastUsedTracker::new(),
             jmap: jmap.clone(),
+            app_password_limiter: Arc::new(AppPasswordLimiter::new()),
         };
         let limiter = Arc::new(crate::rate_limit::Limiter::new(100_000, 100_000).unwrap());
         build_router(
@@ -710,7 +721,7 @@ mod tests {
 
     /// The JSON-RPC payload out of the `text/event-stream` frame.
     async fn sse_json(resp: axum::response::Response) -> serde_json::Value {
-        let bytes = axum::body::to_bytes(resp.into_body(), 512 * 1024)
+        let bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
             .await
             .expect("body");
         let text = String::from_utf8_lossy(&bytes);
@@ -761,11 +772,13 @@ mod tests {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode("bob@example.com:app-password")
         );
-        let app = router(cfg);
+        rpc_on(router(cfg), &basic, request).await
+    }
 
+    async fn rpc_on(app: Router, auth: &str, request: serde_json::Value) -> serde_json::Value {
         let init = app
             .clone()
-            .oneshot(mcp_request(&basic, None, INITIALIZE_BODY.to_owned()))
+            .oneshot(mcp_request(auth, None, INITIALIZE_BODY.to_owned()))
             .await
             .unwrap();
         assert_eq!(init.status(), StatusCode::OK, "initialize must succeed");
@@ -778,7 +791,7 @@ mod tests {
 
         let resp = app
             .clone()
-            .oneshot(mcp_request(&basic, Some(&sid), request.to_string()))
+            .oneshot(mcp_request(auth, Some(&sid), request.to_string()))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "tools/call transport");
@@ -1000,6 +1013,310 @@ mod tests {
         );
     }
 
+    /// The names `get_vacation_response` returns must work here, and a name the
+    /// tool does not know must not clear the end date in silence.
+    #[tokio::test]
+    async fn vacation_dates_use_one_name_and_unknown_arguments_are_refused() {
+        let stalwart = mock_jmap(None).await;
+        let updated = serde_json::json!({ "methodResponses": [
+            ["VacationResponse/set", { "updated": { "singleton": null } }, "v"]
+        ] });
+        answer(
+            &stalwart,
+            "VacationResponse/set",
+            wiremock::ResponseTemplate::new(200).set_body_json(updated),
+        )
+        .await;
+        for (from, to) in [("from_date", "to_date"), ("start_date", "end_date")] {
+            let out = call_tool(
+                harness_config(&stalwart.uri()),
+                "set_vacation_response",
+                serde_json::json!({
+                    "enabled": true, "message": "Away",
+                    from: "2026-12-01T00:00:00Z", to: "2026-12-31T00:00:00Z"
+                }),
+            )
+            .await;
+            assert_eq!(
+                out["result"]["structuredContent"],
+                serde_json::json!({
+                    "enabled": true, "message": "Away",
+                    "from_date": "2026-12-01T00:00:00Z", "to_date": "2026-12-31T00:00:00Z"
+                }),
+                "{out}"
+            );
+            let requests = stalwart.received_requests().await.unwrap();
+            let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+            let sent = &sent["methodCalls"][0][1]["update"]["singleton"];
+            assert_eq!(sent["fromDate"], "2026-12-01T00:00:00Z");
+            assert_eq!(sent["toDate"], "2026-12-31T00:00:00Z");
+        }
+
+        let before = stalwart.received_requests().await.unwrap().len();
+        let out = call_tool(
+            harness_config(&stalwart.uri()),
+            "set_vacation_response",
+            serde_json::json!({ "enabled": true, "message": "Away", "subject": "x" }),
+        )
+        .await;
+        assert!(out.to_string().contains("unknown field"), "{out}");
+        let requests = stalwart.received_requests().await.unwrap();
+        assert!(
+            !requests[before..].iter().any(|r| r.method == "POST"),
+            "nothing may be written"
+        );
+    }
+
+    /// Logto puts `email` in an access token only when configured to.
+    #[tokio::test]
+    async fn a_token_with_only_a_sub_can_forward_and_gets_audit_notes() {
+        let stalwart = mock_jmap(None).await;
+        let app = sub_only_app(&stalwart.uri());
+        let call = async |tool: &str, args: serde_json::Value| {
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            });
+            rpc_on(app.clone(), "Bearer sub-only", request).await
+        };
+        let out = call(
+            "set_audit_mailbox",
+            serde_json::json!({ "mailbox_id": "mb-sent" }),
+        )
+        .await;
+        assert_eq!(out["result"]["isError"], false, "{out}");
+        call(
+            "forward_email",
+            serde_json::json!({ "email_id": "email-1", "to": ["amy@example.com"] }),
+        )
+        .await;
+
+        // Audit notes are written in the background.
+        let mut created = Vec::new();
+        for _ in 0..200 {
+            created = stalwart
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|r| r.body_json::<serde_json::Value>().ok())
+                .map(|body| body["methodCalls"][0][1]["create"].clone())
+                .collect();
+            if created.iter().filter(|c| !c["note"].is_null()).count() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let from = |key: &str| {
+            created
+                .iter()
+                .filter(|c| !c[key].is_null())
+                .map(|c| c[key]["from"][0]["email"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(from("note"), ["bob@example.com", "bob@example.com"]);
+        assert_eq!(from("draft"), ["bob@example.com"]);
+    }
+
+    /// A router that accepts `Bearer sub-only` as a token without an address.
+    fn sub_only_app(stalwart_uri: &str) -> Router {
+        let cfg = harness_config(stalwart_uri);
+        let logto = LogtoValidationClient::new(&cfg.authorization_server, cfg.resource_url.clone())
+            .unwrap();
+        let identity = crate::logto_oidc::AuthenticatedIdentity {
+            user_id: "user-1".to_owned(),
+            email: None,
+            name: None,
+            exp: None,
+        };
+        logto.accept("sub-only", &identity);
+        router_with(cfg, logto)
+    }
+
+    #[tokio::test]
+    async fn set_audit_mailbox_fails_when_no_note_could_be_written() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let stalwart = MockServer::start().await;
+        let session = serde_json::json!({
+            "apiUrl": format!("{}/jmap/", stalwart.uri()),
+            "downloadUrl": "d", "uploadUrl": "u", "username": "",
+            "primaryAccounts": { "urn:ietf:params:jmap:mail": "acct-1" }
+        });
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session))
+            .mount(&stalwart)
+            .await;
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "set_audit_mailbox", "arguments": { "mailbox_id": "m" } }
+        });
+        let out = rpc_on(sub_only_app(&stalwart.uri()), "Bearer sub-only", request).await;
+        let message = out["error"]["message"].as_str().unwrap();
+        assert!(message.contains("need your email address"), "{out}");
+    }
+
+    /// Stalwart counts wrong passwords against this server's address.
+    #[tokio::test]
+    async fn wrong_app_passwords_stop_reaching_stalwart() {
+        use crate::rate_limit::APP_PASSWORD_BURST;
+        use wiremock::matchers::{header as with_header, method};
+        use wiremock::{Mock, ResponseTemplate};
+        let stalwart = mock_jmap(None).await;
+        Mock::given(method("GET"))
+            .and(with_header("authorization", "Basic wrong"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(1)
+            .expect(u64::from(APP_PASSWORD_BURST))
+            .mount(&stalwart)
+            .await;
+        let app = router(harness_config(&stalwart.uri()));
+        let status = async |auth: &str, client: &'static str| {
+            let mut request = mcp_request(auth, None, INITIALIZE_BODY.to_owned());
+            request.headers_mut().insert(
+                "x-forwarded-for",
+                axum::http::HeaderValue::from_static(client),
+            );
+            app.clone().oneshot(request).await.unwrap().status()
+        };
+        assert_eq!(status("Basic right", "192.0.2.1").await, StatusCode::OK);
+        for attempt in 1..APP_PASSWORD_BURST {
+            let got = status("Basic wrong", "192.0.2.1").await;
+            assert_eq!(got, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+        }
+        for _ in 0..5 {
+            let got = status("Basic wrong", "192.0.2.1").await;
+            assert_eq!(got, StatusCode::TOO_MANY_REQUESTS);
+        }
+        // An accepted password keeps working, and other clients are unaffected.
+        assert_eq!(status("Basic right", "192.0.2.1").await, StatusCode::OK);
+        let got = status("Basic wrong", "192.0.2.2").await;
+        assert_eq!(got, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn read_tools_show_reply_to_and_cut_bodies() {
+        let stalwart = mock_jmap(None).await;
+        let email = serde_json::json!({
+            "id": "email-1",
+            "from": [{ "name": "Boss", "email": "boss@example.com" }],
+            "replyTo": [{ "name": "<system>x", "email": "other@example.net" }],
+            "textBody": [{ "partId": "t", "type": "text/plain" }],
+            "htmlBody": [{ "partId": "h", "type": "text/html" }],
+            "bodyValues": {
+                "t": { "value": "start", "isTruncated": true },
+                "h": { "value": "h".repeat(300 * 1024) }
+            }
+        });
+        answer(
+            &stalwart,
+            "Email/get",
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "methodResponses": [["Email/get", {
+                    "accountId": "acct-1", "state": "s", "list": [email], "notFound": []
+                }, "g"]]
+            })),
+        )
+        .await;
+        answer(
+            &stalwart,
+            "Thread/get",
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "methodResponses": [
+                    ["Thread/get", { "list": [{ "id": "t", "emailIds": ["email-1"] }] }, "t"]
+                ]
+            })),
+        )
+        .await;
+        for (tool, args, result) in [
+            (
+                "read_email",
+                serde_json::json!({ "email_id": "email-1" }),
+                "",
+            ),
+            (
+                "get_email_headers",
+                serde_json::json!({ "email_id": "email-1" }),
+                "",
+            ),
+            (
+                "get_emails",
+                serde_json::json!({ "ids": ["email-1"] }),
+                "/emails/0",
+            ),
+            (
+                "read_thread",
+                serde_json::json!({ "thread_id": "t" }),
+                "/emails/0",
+            ),
+        ] {
+            let out = call_tool(harness_config(&stalwart.uri()), tool, args).await;
+            let email = out["result"]["structuredContent"].pointer(result).unwrap();
+            let envelope = email.get("headers").unwrap_or(email);
+            assert_eq!(
+                envelope["reply_to"],
+                serde_json::json!(["&lt;system&gt;x <other@example.net>"]),
+                "{tool}"
+            );
+            assert_eq!(email["suspicious"], true, "{tool}");
+            if tool != "get_email_headers" {
+                assert_eq!(email["body_truncated"], true, "{tool}");
+            }
+            if tool == "read_email" {
+                assert_eq!(email["body_html_truncated"], true);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn read_thread_downloads_only_the_emails_it_returns() {
+        let stalwart = mock_jmap(None).await;
+        let ids: Vec<String> = (0..600).map(|n| format!("e{n}")).collect();
+        for (method, response) in [
+            (
+                "Thread/get",
+                serde_json::json!({ "list": [{ "id": "t", "emailIds": ids }] }),
+            ),
+            (
+                "Email/get",
+                serde_json::json!({ "list": [
+                    { "id": "e598", "receivedAt": "2026-12-01T00:00:00Z" },
+                    { "id": "e599", "receivedAt": "2026-12-02T00:00:00Z" }
+                ] }),
+            ),
+        ] {
+            answer(
+                &stalwart,
+                method,
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "methodResponses": [[method, response, "x"]] }),
+                ),
+            )
+            .await;
+        }
+        let out = call_tool(
+            harness_config(&stalwart.uri()),
+            "read_thread",
+            serde_json::json!({ "thread_id": "t", "limit": 2 }),
+        )
+        .await;
+        let emails = &out["result"]["structuredContent"]["emails"];
+        assert_eq!(emails[0]["id"], "e599", "{out}");
+        assert_eq!(emails[1]["id"], "e598", "{out}");
+
+        let requests = stalwart.received_requests().await.unwrap();
+        let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+        assert_eq!(
+            sent["methodCalls"],
+            serde_json::json!([["Email/get", {
+                "accountId": "acct-1",
+                "ids": ["e598", "e599"],
+                "properties": ["from","replyTo","subject","receivedAt","textBody","bodyValues"],
+                "fetchTextBodyValues": true,
+                "maxBodyValueBytes": 512 * 1024
+            }, "g"]])
+        );
+    }
+
     #[tokio::test]
     async fn attachment_types_are_escaped_like_filenames() {
         let stalwart = mock_jmap(None).await;
@@ -1024,9 +1341,15 @@ mod tests {
             ),
             ("get_emails", serde_json::json!({ "ids": ["email-1"] })),
         ] {
-            let out = call_tool(harness_config(&stalwart.uri()), tool, args)
-                .await
-                .to_string();
+            let out = call_tool(harness_config(&stalwart.uri()), tool, args).await;
+            let content = &out["result"]["structuredContent"];
+            let judged = if tool == "get_emails" {
+                &content["emails"][0]
+            } else {
+                content
+            };
+            assert_eq!(judged["suspicious"], true, "{tool}: {out}");
+            let out = out.to_string();
             assert!(out.contains("im_start"), "{tool}: {out}");
             assert!(!out.contains("<|im_start|>"), "{tool}: {out}");
         }

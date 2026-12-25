@@ -34,23 +34,26 @@ pub struct VacationResponseResult {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetVacationResponseParams {
     /// Whether the auto-reply is active.
     pub enabled: bool,
     /// Plain-text body of the auto-reply.
     pub message: String,
     /// Optional ISO-8601 start date/time the auto-reply becomes active.
-    #[serde(default)]
-    pub start_date: Option<String>,
+    #[serde(default, alias = "start_date")]
+    pub from_date: Option<String>,
     /// Optional ISO-8601 end date/time the auto-reply stops.
-    #[serde(default)]
-    pub end_date: Option<String>,
+    #[serde(default, alias = "end_date")]
+    pub to_date: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct SetVacationResponseResult {
     pub enabled: bool,
     pub message: String,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -305,7 +308,8 @@ impl JmapMcpService {
     /// Set (or clear) the server-side vacation auto-reply.
     #[tool(
         description = "Set the vacation auto-reply (out-of-office). Replaces the whole setting: \
-                       omitted dates are cleared. Errors with \
+                       omitted dates are cleared, so pass `from_date` and `to_date` from \
+                       `get_vacation_response` again to keep them. Errors with \
                        invalid_params when the server lacks the capability.",
         annotations(
             title = "Set vacation response",
@@ -341,8 +345,8 @@ impl JmapMcpService {
                 "subject": null,
                 "textBody": params.message,
                 "htmlBody": null,
-                "fromDate": params.start_date,
-                "toDate": params.end_date,
+                "fromDate": params.from_date,
+                "toDate": params.to_date,
             });
 
             let resps = self
@@ -389,7 +393,9 @@ impl JmapMcpService {
             }
             structured_result(&SetVacationResponseResult {
                 enabled: params.enabled,
-                message: params.message.clone(),
+                message: params.message,
+                from_date: params.from_date,
+                to_date: params.to_date,
             })
         }
         .instrument(span.clone())
@@ -493,6 +499,14 @@ impl JmapMcpService {
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Write)?;
             let identity = identity.clone().ok_or_else(missing_identity_err)?;
+            // Without an address `spawn_audit` has no From and writes nothing.
+            if user.is_empty() {
+                return Err(ErrorData::invalid_params(
+                    "audit notes need your email address, but neither the access token nor the \
+                     mail server names one",
+                    None,
+                ));
+            }
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
                 .jmap

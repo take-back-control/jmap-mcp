@@ -21,7 +21,7 @@ for services you run or own.
 | `forward_email` | write · additive · reaches others | Forward an email by id, with its attachments, to new recipients. |
 | `get_account_info` | read | Return account info from the JMAP session: login email, account id, and server host. |
 | `get_draft_version` | read | Read an owned draft's account state and content/metadata revision without returning its body. |
-| `get_email_headers` | read | Get an email's header fields (message_id, in_reply_to, references, sent_at, subject, from, to) plus received_at, by email id. |
+| `get_email_headers` | read | Get an email's header fields (message_id, in_reply_to, references, sent_at, subject, from, reply_to, to) plus received_at, by email id. |
 | `get_emails` | read | Read up to 100 emails by id in one call: headers, plain-text body (capped per message) and attachment metadata. |
 | `get_identities` | read | List the email identities (from-addresses) the user can send as. |
 | `get_mailbox_info` | read | Get detailed information about one mailbox (folder) by id, including role, parent, counts, sort order, and subscription. |
@@ -42,11 +42,11 @@ for services you run or own.
 | `read_email` | read | Read full email details (headers, plain-text body, HTML body, attachments) by id. |
 | `read_thread` | read | Read the newest emails in a thread (default 20, at most 50) by thread id, with plain-text bodies. |
 | `rename_mailbox` | write · destructive | Rename an existing mailbox (folder) by id. |
-| `reply_email` | write · additive · reaches others | Reply to an email by id. |
+| `reply_email` | write · additive · reaches others | Reply to an email by id. The answer goes to `Reply-To` when the original has one; the result names the addresses used. |
 | `save_draft` | write · additive | Save a plain-text draft with bare addresses; never send. |
 | `search_emails` | read | Search emails by full-text query, optionally within one mailbox. |
 | `send_email` | write · additive · reaches others | Send an email, plain-text or plain-text plus HTML. |
-| `send_email_with_attachments` | write · additive · reaches others | Send a plain-text email with attachments. |
+| `send_email_with_attachments` | write · additive · reaches others | Send a plain-text email with attachments, about 3 MB in total. |
 | `send_email_with_url_attachment` | write · additive · reaches others | Send a plain-text email with one attachment fetched from a public HTTPS URL (SSRF-guarded). |
 | `set_audit_mailbox` | write · destructive | Designate a mailbox to receive envelope-only audit notes for every write this server makes. Kept in memory; set it again after a server restart. |
 | `set_keyword` | write · additive | Set a raw JMAP keyword (e.g. $flagged, $answered, or a custom label) on emails. |
@@ -111,10 +111,23 @@ which validates it again and maps it to one mailbox. Requested scopes:
 `openid profile email offline_access`.
 
 The server stores no mailbox passwords and has no database or volume.
-Rate-limit buckets, MCP sessions and the mailbox chosen with `set_audit_mailbox`
-are kept in memory; a restart drops them and any login in progress.
+Rate-limit buckets, MCP sessions, the mailbox chosen with `set_audit_mailbox`
+and the time and client IP address of the last request for each token (at most
+1024 tokens) are kept in memory; a restart drops them and any login in progress.
+
+`GET /token/introspect` shows the owner of a token what the server knows about
+it: `user_id`, `email`, `name`, `exp`, `token_hash` (as in the audit log),
+`auth_method` and `last_used` with `at_unix` and `ip`. An unknown address there
+can mean that somebody else uses the token. The endpoint needs the same
+`Authorization` header as `/mcp` and does not count as a use.
+
 With `JMAP_MCP_ALLOW_STALWART_APP_PASSWORD=true` a Stalwart app password over
-HTTP Basic is accepted as well; Stalwart validates it.
+HTTP Basic is accepted as well; Stalwart validates it. Stalwart then sees wrong
+passwords coming from the address of jmap-mcp and can block that address for all
+users. jmap-mcp therefore limits password checks (a burst of 10 and then one per
+minute for each client address, 60 and then six per minute in total) and answers
+429 above that. Put the address of jmap-mcp on Stalwart's list of allowed IP
+addresses as well.
 
 ## Configuration
 
@@ -128,18 +141,18 @@ HTTP Basic is accepted as well; Stalwart validates it.
 | `JMAP_MCP_ALLOWED_ORIGINS` | no | public origin + `http://localhost`, `http://127.0.0.1`, `http://[::1]` | Comma-separated browser `Origin` allowlist for `/mcp` (scheme required, `null` allowed, no port = any port) |
 | `JMAP_MCP_BIND_ADDR` | no | `0.0.0.0:3000` | Public HTTP listener |
 | `JMAP_MCP_METRICS_BIND_ADDR` | no | `127.0.0.1:9090`, or `<POD_IP>:9090` | Prometheus listener; keep it internal |
-| `POD_IP` | no | — | Kubernetes pod IP; used for the metrics listener when the variable above is unset |
+| `POD_IP` | no | — | Kubernetes pod IP (IPv4 or IPv6); used for the metrics listener when the variable above is unset |
 | `JMAP_MCP_RATE_LIMIT_READS_PER_MIN` | no | `60` | Per-identity read quota |
 | `JMAP_MCP_RATE_LIMIT_WRITES_PER_MIN` | no | `30` | Per-identity write quota |
 | `JMAP_MCP_DOWNLOAD_MAX_BYTES` | no | `5242880` | Largest attachment `download_attachment` returns |
-| `JMAP_MCP_UPLOAD_MAX_BYTES` | no | `10485760` | Largest file `send_email_with_url_attachment` fetches |
-| `JMAP_MCP_TRUSTED_PROXY_HOPS` | no | `1` | Number of trusted proxies that write to `X-Forwarded-For`; `0` without a proxy. Too high a value can record an address the caller made up |
+| `JMAP_MCP_UPLOAD_MAX_BYTES` | no | `10485760` | Largest file `send_email_with_url_attachment` fetches. `send_email_with_attachments` is limited to about 3 MB instead, because an MCP request may be at most 4 MiB |
+| `JMAP_MCP_TRUSTED_PROXY_HOPS` | no | `1` | Number of trusted proxies that write to `X-Forwarded-For`; `0` without a proxy. The address found this way is used for `last_used` in `/token/introspect` and to limit app-password checks. Too high a value can record an address the caller made up |
 | `JMAP_MCP_EXTRA_FROM_ADDRESSES` | for aliases | empty | Extra sendable addresses as `owner@domain=address@domain`, comma- or space-separated. Aliases are not read from Stalwart, so name them here. Role addresses are refused |
 | `JMAP_MCP_ALLOW_STALWART_APP_PASSWORD` | no | `false` | Also accept a Stalwart app password over HTTP Basic |
 | `JMAP_MCP_STALWART_CONNECT_IP` | no | DNS | Fixed IP to dial for the Stalwart host, keeping TLS host validation |
 | `JMAP_MCP_LOG_FORMAT` | no | compact | `json` for structured logs |
 | `RUST_LOG` | no | `jmap_mcp=info,tower_http=info,axum=info,rmcp=warn,rmcp::service=error` | Tracing filter |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | unset (off) | Enables OTLP trace export |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | unset (off) | Enables OTLP trace export over gRPC, `http://` or `https://`. For `https://` the certificate must come from a public CA |
 
 Startup fails when a required value is missing or malformed.
 
@@ -162,8 +175,12 @@ Startup fails when a required value is missing or malformed.
 
 ## Operations
 
-Health: `GET /health` (status, version). Metrics: `127.0.0.1:9090/metrics`
-(Prometheus; see `JMAP_MCP_METRICS_BIND_ADDR`).
+Health: `GET /health` (status, version). Metrics: `/metrics` on port 9090
+(Prometheus; see `JMAP_MCP_METRICS_BIND_ADDR`). The default address is loopback,
+which in a container is the container's own. To read the metrics from the Docker
+host, set `JMAP_MCP_METRICS_BIND_ADDR=0.0.0.0:9090` and publish the port on
+loopback only, with `-p 127.0.0.1:9090:9090` or the same entry under `ports` in
+`compose.yaml`.
 
 Deployment: run the image behind an HTTPS reverse proxy, pin it by digest and
 keep the metrics port internal. [`compose.yaml`](compose.yaml) is a hardened

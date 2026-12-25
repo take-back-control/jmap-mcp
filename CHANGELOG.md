@@ -2,6 +2,33 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
+## Unreleased
+
+### Security
+
+- `read_email`, `read_thread`, `get_emails` and `get_email_headers` return `reply_to`, and the result of `reply_email` names the `to` and `cc` addresses it used. Before, a reply could go to a `Reply-To` address that no tool had shown.
+- App passwords (`JMAP_MCP_ALLOW_STALWART_APP_PASSWORD`) are checked with Stalwart only at a limited rate, for each client address and in total; above it the answer is 429. Before, anonymous requests with wrong passwords could make Stalwart block the address of this server.
+- `suspicious` also covers the content types of attachments.
+
+### Changed
+
+- `set_vacation_response` names its dates `from_date` and `to_date`, like `get_vacation_response`, and returns them. `start_date` and `end_date` still work. Unknown arguments are refused; before, a wrong name cleared the end date without an error.
+- `read_thread` downloads only the emails it returns, so a long thread is faster and threads of more than 500 emails can be read. An unknown thread id is an error that says so.
+- `read_email` and `read_thread` return `body_truncated`, and `read_email` also `body_html_truncated`, when a body was cut.
+- `send_email` removes the angle brackets around `in_reply_to` and refuses a value that is not one Message-ID, like `save_draft`.
+
+### Fixed
+
+- When the access token has no email claim, `forward_email` and `reply_email` use the username of the mail server session as your address, and audit notes are written. `set_audit_mailbox` fails when no address is known, instead of reporting success and writing nothing.
+- When `empty_trash` or `empty_spam` fails after some batches, the error says how many emails are already gone.
+- Traces can be exported to an `https://` collector.
+- The server starts when `POD_IP` is an IPv6 address.
+- `/token` answers 502 with a JSON error when the response of Logto breaks off. Before, the client got an empty 200.
+
+### Documentation
+
+- The size limit of `send_email_with_attachments` (about 3 MB), the `/token/introspect` endpoint, the client address kept in memory, and how to reach the metrics port of a container.
+
 ## [0.5.0] - 2026-12-23
 
 ### Before you upgrade
