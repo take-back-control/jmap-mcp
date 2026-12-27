@@ -401,9 +401,9 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
             let sender = email_addresses(&parent, "from");
-            let sent_by_me = owned
-                .iter()
-                .any(|own| sender.contains(&own.email.to_ascii_lowercase()));
+            // Mail from a shared role address may be a colleague's.
+            let personal = || owned.iter().filter(|own| !is_role_address(&own.email));
+            let sent_by_me = personal().any(|own| sender.contains(&own.email.to_ascii_lowercase()));
 
             // Prefer an explicit `from`; else the address that sent one's own
             // message; else the address this message was actually delivered to;
@@ -418,9 +418,12 @@ impl JmapMcpService {
                 session_email.as_deref(),
             )?;
 
-            let own: Vec<&str> = std::iter::once(from.email.as_str())
+            let mut own: Vec<&str> = std::iter::once(from.email.as_str())
                 .chain(session_email.as_deref())
                 .collect();
+            if sent_by_me {
+                own.extend(personal().map(|own| own.email.as_str()));
+            }
             let (to_objs, cc_objs) =
                 reply_recipients(&parent, params.reply_to_all, &own, sent_by_me);
             if to_objs.is_empty() {
@@ -1187,14 +1190,23 @@ fn reply_recipients(
     own: &[&str],
     sent_by_me: bool,
 ) -> (Vec<Value>, Vec<Value>) {
-    let mut to = raw_addr_objs(parent, "replyTo");
-    if to.is_empty() && sent_by_me {
-        to = raw_addr_objs(parent, "to");
-        to.retain(|addr| {
-            let email = addr["email"].as_str().unwrap_or_default();
-            !own.iter().any(|own| own.eq_ignore_ascii_case(email))
-        });
-    }
+    let fields: &[&str] = if sent_by_me {
+        &["replyTo", "to", "cc"]
+    } else {
+        &["replyTo"]
+    };
+    let mut to = fields
+        .iter()
+        .map(|field| {
+            let mut list = raw_addr_objs(parent, field);
+            list.retain(|addr| {
+                let email = addr["email"].as_str().unwrap_or_default();
+                !(sent_by_me && own.iter().any(|own| own.eq_ignore_ascii_case(email)))
+            });
+            list
+        })
+        .find(|list| !list.is_empty())
+        .unwrap_or_default();
     if to.is_empty() {
         to = raw_addr_objs(parent, "from");
     }
@@ -1492,6 +1504,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_reply_to_ones_own_email_goes_to_its_recipients() {
         use crate::tests::{answer, call_tool, harness_config, mock_jmap};
         use wiremock::ResponseTemplate;
@@ -1501,6 +1514,8 @@ mod tests {
         let own = json!([{ "email": "Alias@example.com" }]);
         let mut with_reply_to = json!({ "from": own, "to": to, "cc": cc });
         with_reply_to["replyTo"] = json!([{ "email": "list@x.test" }]);
+        let mut reply_to_me = json!({ "from": own, "to": to, "cc": cc });
+        reply_to_me["replyTo"] = own.clone();
         for (parent, to_all, from, expected_to, expected_cc) in [
             (
                 json!({ "from": own, "to": to, "cc": cc }),
@@ -1523,6 +1538,28 @@ mod tests {
                 json!(["list@x.test"]),
                 json!([]),
             ),
+            (
+                reply_to_me,
+                true,
+                "alias@example.com",
+                json!(["amy@x.test"]),
+                json!(["cc@x.test"]),
+            ),
+            (
+                json!({ "from": own, "to": own, "cc": cc }),
+                false,
+                "alias@example.com",
+                json!(["cc@x.test"]),
+                json!([]),
+            ),
+            // A colleague wrote to the customer from the shared address.
+            (
+                json!({ "from": [{ "email": "info@example.com" }], "to": to, "cc": cc }),
+                false,
+                "bob@example.com",
+                json!(["info@example.com"]),
+                json!([]),
+            ),
             // A note to oneself has no other recipient.
             (
                 json!({ "from": own, "to": own }),
@@ -1538,7 +1575,8 @@ mod tests {
                     "Identity/get",
                     json!({ "list": [
                         { "id": "i1", "email": "bob@example.com" },
-                        { "id": "i2", "email": "alias@example.com" }
+                        { "id": "i2", "email": "alias@example.com" },
+                        { "id": "i3", "email": "info@example.com" }
                     ] }),
                 ),
                 ("replyTo", json!({ "list": [parent] })),

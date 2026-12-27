@@ -17,7 +17,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `get_unread_summary` says that a mailbox does not exist. Before, it reported 0 unread emails.
 - Every tool that sends names the addresses the mail server refused, and why, in `refused`. Before, it reported success.
 - `reply_email` to an email of one's own goes to the people that email was sent to. Before, it went to oneself.
-- `read_email`, `read_thread` and `get_emails` return the text of an email that has only an HTML part. Before, `body_text` held the HTML.
+- `read_email`, `read_thread` and `get_emails` return the text of an email that has only an HTML part, with the targets of its links and a `[hidden]` mark before text that the email hides from its reader. Before, `body_text` held the HTML.
 - `set_vacation_response` refuses an end that is not after the start, and an empty message while the auto-reply is on.
 - `send_email_with_attachments` refuses an empty list of attachments. Before, the email went out without one.
 

@@ -7,6 +7,12 @@
 /// Elements whose content is not shown.
 const HIDDEN: &[&str] = &["script", "style", "title", "iframe"];
 
+/// Elements that have no content and no closing tag.
+const VOID: &[&str] = &["br", "hr", "img", "input", "link", "meta", "wbr"];
+
+/// What browsers show for the character references 128 to 159.
+const WINDOWS_1252: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+
 /// The names of U+00A0 to U+00FF, in that order.
 const LATIN_1: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy \
     reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 \
@@ -42,8 +48,15 @@ pub fn html_to_text(html: &str) -> String {
 /// follows it, or `None` when it has no end.
 fn markup<'a>(html: &'a str, text: &mut Text) -> Option<&'a str> {
     if html.starts_with("<!--") {
-        // `<!-->` is a whole comment.
-        return html[2..].split_once("-->").map(|(_, after)| after);
+        // `<!-->` is a whole comment, and `--!>` ends one as well.
+        let mut comment = &html[2..];
+        loop {
+            comment = &comment[comment.find("--")? + 1..];
+            let end = &comment[1..];
+            if let Some(after) = end.strip_prefix('>').or_else(|| end.strip_prefix("!>")) {
+                return Some(after);
+            }
+        }
     }
     let inner = &html[1..];
     let (closing, inner) = inner
@@ -58,13 +71,21 @@ fn markup<'a>(html: &'a str, text: &mut Text) -> Option<&'a str> {
     }
     let (name, attributes) = inner.split_at(inner.find(ends_name)?);
     let name = name.to_ascii_lowercase();
-    let wanted = if name == "img" { "alt" } else { "href" };
-    let (value, after) = attribute(attributes, wanted)?;
+    let wanted = match name.as_str() {
+        "img" => "alt",
+        "ol" => "start",
+        "li" => "value",
+        _ => "href",
+    };
+    let (value, hidden, after) = attribute(attributes, wanted)?;
     if closing {
         text.close(&name);
         return Some(after);
     }
     text.open(&name, value);
+    if !VOID.contains(&name.as_str()) {
+        text.hide(&name, hidden);
+    }
     if HIDDEN.contains(&name.as_str()) {
         return skip_to_end_of(&name, after);
     }
@@ -75,17 +96,19 @@ const fn ends_name(c: char) -> bool {
     c.is_ascii_whitespace() || matches!(c, '/' | '>')
 }
 
-/// Reads a tag from behind its name: the value of the attribute `wanted`, and
-/// what follows the tag.
-fn attribute<'a>(mut tag: &'a str, wanted: &str) -> Option<(Option<&'a str>, &'a str)> {
+/// Reads a tag from behind its name: the value of the attribute `wanted`,
+/// whether the tag hides its content, and what follows the tag.
+fn attribute<'a>(mut tag: &'a str, wanted: &str) -> Option<(Option<&'a str>, bool, &'a str)> {
     let mut found = None;
+    let mut hidden = false;
     loop {
         tag = tag.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         if let Some(after) = tag.strip_prefix('>') {
-            return Some((found, after));
+            return Some((found, hidden, after));
         }
         let (name, after) = tag.split_at(tag.find(|c| ends_name(c) || c == '=')?);
         tag = after.trim_ascii_start();
+        hidden |= name.eq_ignore_ascii_case("hidden");
         let Some(value) = tag.strip_prefix('=') else {
             continue;
         };
@@ -95,10 +118,17 @@ fn attribute<'a>(mut tag: &'a str, wanted: &str) -> Option<(Option<&'a str>, &'a
             _ => value.split_at(value.find(|c: char| c.is_ascii_whitespace() || c == '>')?),
         };
         tag = after;
+        hidden |= name.eq_ignore_ascii_case("style") && hides(value);
         if found.is_none() && name.eq_ignore_ascii_case(wanted) {
             found = Some(value);
         }
     }
+}
+
+fn hides(style: &str) -> bool {
+    let mut style = decode(style).to_ascii_lowercase();
+    style.retain(|c| !c.is_whitespace());
+    style.contains("display:none") || style.contains("visibility:hidden")
 }
 
 fn skip_to_end_of<'a>(name: &str, mut html: &'a str) -> Option<&'a str> {
@@ -119,7 +149,14 @@ fn skip_to_end_of<'a>(name: &str, mut html: &'a str) -> Option<&'a str> {
 struct Text {
     out: String,
     gap: usize,
-    bullet: bool,
+    bullet: Option<String>,
+    /// The number of the last item of each open list; bullet lists have none.
+    lists: Vec<Option<u32>>,
+    /// A raised text begins behind a digit.
+    raised: bool,
+    /// The open element that hides its content, until a text in it is marked,
+    /// and how many elements of that name are open in it.
+    hidden: Option<(String, usize)>,
     preformatted: bool,
     /// The target of the open link, and where its text starts in `out`.
     link: Option<(String, usize)>,
@@ -141,12 +178,20 @@ impl Text {
     }
 
     fn push(&mut self, c: char) {
+        // 10<sup>6</sup> is not 106, but 1<sup>st</sup> is 1st.
+        let raised = std::mem::take(&mut self.raised);
+        if raised && self.gap == 0 && !c.is_alphabetic() && !matches!(c, '.' | ',') {
+            self.out.push('^');
+        }
         if !self.out.is_empty() {
             self.out.push_str(["", " ", "\n", "\n\n"][self.gap]);
         }
         self.gap = 0;
-        if std::mem::take(&mut self.bullet) {
-            self.out.push_str("- ");
+        if let Some(bullet) = self.bullet.take() {
+            self.out.push_str(&bullet);
+        }
+        if self.hidden.take().is_some() {
+            self.out.push_str("[hidden] ");
         }
         self.out.push(c);
     }
@@ -164,17 +209,52 @@ impl Text {
                 self.end_link();
                 self.link = value.and_then(target).map(|url| (url, self.out.len()));
             }
+            "sup" => {
+                self.raised = self.gap == 0 && self.out.ends_with(|c: char| c.is_ascii_digit());
+            }
             _ => self.separate(gap_around(name)),
         }
-        self.bullet |= name == "li";
-        self.preformatted |= name == "pre";
+        let number = value.and_then(|value| value.trim().parse::<u32>().ok());
+        match name {
+            "ol" => self.lists.push(Some(number.unwrap_or(1).saturating_sub(1))),
+            "ul" => self.lists.push(None),
+            "li" => {
+                self.bullet = Some(match self.lists.last_mut() {
+                    Some(Some(last)) => {
+                        *last = number.unwrap_or_else(|| last.saturating_add(1));
+                        format!("{last}. ")
+                    }
+                    _ => "- ".to_owned(),
+                });
+            }
+            "pre" => self.preformatted = true,
+            _ => {}
+        }
+    }
+
+    /// Notes that an element opened, and whether it hides its content.
+    fn hide(&mut self, name: &str, hidden: bool) {
+        match &mut self.hidden {
+            Some((open, depth)) if open == name => *depth += 1,
+            None if hidden => self.hidden = Some((name.to_owned(), 0)),
+            _ => {}
+        }
     }
 
     fn close(&mut self, name: &str) {
         match name {
             "a" => self.end_link(),
-            "li" => self.bullet = false,
+            "li" => self.bullet = None,
+            "ol" | "ul" => {
+                self.lists.pop();
+            }
+            "sup" => self.raised = false,
             "pre" => self.preformatted = false,
+            _ => {}
+        }
+        match &mut self.hidden {
+            Some((open, 0)) if open == name => self.hidden = None,
+            Some((open, depth)) if open == name => *depth -= 1,
             _ => {}
         }
         self.separate(gap_around(name));
@@ -186,7 +266,10 @@ impl Text {
             return;
         };
         let shown = self.out[start..].trim();
-        let address = url.split_once(':').map_or("", |(_, address)| address);
+        let address = url
+            .split_once(':')
+            .filter(|(scheme, _)| ["mailto", "tel"].contains(scheme))
+            .map_or("", |(_, address)| address);
         if shown.is_empty() {
             self.push('(');
         } else if shown == url || shown == address {
@@ -208,15 +291,16 @@ fn gap_around(name: &str) -> usize {
     }
 }
 
-/// A link target worth showing: no scripts, no embedded data, no anchors.
+/// A link target worth showing: no scripts, no embedded data, no anchors. Any
+/// other is shown as written, since browsers open more than plain addresses.
 fn target(raw: &str) -> Option<String> {
     let mut url = decode(raw);
     url.retain(|c| !c.is_whitespace() && !c.is_control());
-    let scheme = url.split_once(':')?.0;
-    ["http", "https", "mailto", "tel"]
+    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
+    let skipped = ["javascript", "data", "cid"]
         .iter()
-        .any(|known| scheme.eq_ignore_ascii_case(known))
-        .then_some(url)
+        .any(|known| scheme.eq_ignore_ascii_case(known));
+    (!skipped && !url.is_empty() && !url.starts_with('#')).then_some(url)
 }
 
 /// Replaces character references. An unknown one stays as it is.
@@ -244,7 +328,14 @@ fn character(name: &str) -> Option<char> {
         let code = number
             .strip_prefix(['x', 'X'])
             .map_or_else(|| number.parse(), |hex| u32::from_str_radix(hex, 16));
-        return char::from_u32(code.ok()?).filter(|c| c.is_whitespace() || !c.is_control());
+        let code = code.ok()?;
+        let windows = code
+            .checked_sub(128)
+            .and_then(|at| usize::try_from(at).ok());
+        return windows
+            .and_then(|at| WINDOWS_1252.chars().nth(at))
+            .or_else(|| char::from_u32(code))
+            .filter(|c| c.is_whitespace() || !c.is_control());
     }
     Some(match name {
         "amp" => '&',
@@ -264,6 +355,24 @@ fn character(name: &str) -> Option<char> {
         "bull" => '•',
         "euro" => '€',
         "trade" => '™',
+        "colon" => ':',
+        "Tab" => '\t',
+        "NewLine" => '\n',
+        "Scaron" => 'Š',
+        "scaron" => 'š',
+        "Zcaron" => 'Ž',
+        "zcaron" => 'ž',
+        "OElig" => 'Œ',
+        "oelig" => 'œ',
+        "larr" => '←',
+        "rarr" => '→',
+        "check" => '✓',
+        "minus" => '−',
+        "le" => '≤',
+        "ge" => '≥',
+        "ensp" => '\u{2002}',
+        "emsp" => '\u{2003}',
+        "thinsp" => '\u{2009}',
         "zwnj" => '\u{200c}',
         "zwj" => '\u{200d}',
         _ => {
@@ -296,7 +405,33 @@ mod tests {
                 "Tea 5€\nCafé",
             ),
             ("<ul><li>a</li><li></li></ul>b", "- a\nb"),
+            (
+                "<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol><ol start=5><li>d<li value=9>e</ol><li>f",
+                "1. a\n- b\n2. c\n5. d\n9. e\n- f",
+            ),
             ("<pre>a\n  b</pre>c", "a\n  b\n\nc"),
+            (
+                "$19<sup>99</sup>, 10<sup>-6</sup>, 1<sup>st</sup>, m<sup>2</sup>, 1<sup></sup>2",
+                "$19^99, 10^-6, 1st, m2, 12",
+            ),
+            ("A<!-- x --!>B<!-- y -->C<!-->D<!--->E", "ABCDE"),
+            (
+                "It&#146;s 5&#128; &#x96; &scaron;&rarr;&#129;",
+                "It’s 5€ – š→&#129;",
+            ),
+            // Browsers open the first address, not the one the text names.
+            (
+                "<a href=\"//evil.test/x\">https://bank.test</a> <a href=\"https&colon;//evil.test\">a</a> \
+                 <a href=\"ht&Tab;tps://evil.test\">b</a> <a href=\"http&#58//evil.test\">c</a> \
+                 <a href=\"evil:bank.test\">bank.test</a>",
+                "https://bank.test (//evil.test/x) a (https://evil.test) b (https://evil.test) \
+                 c (http&#58//evil.test) bank.test (evil:bank.test)",
+            ),
+            (
+                "<div style=\"font-size:0; Display : NONE\"><div></div><b>x</b> y</div><p>z</p>",
+                "[hidden] x y\n\nz",
+            ),
+            ("<p hidden> </p>a<img style=display:none>b", "ab"),
             (
                 "<a href='https://x.test/'>https://x.test/</a> <a href=mailto:a@x.test>a@x.test</a>",
                 "https://x.test/ a@x.test",
@@ -374,6 +509,11 @@ mod tests {
             "=",
             "</a>",
             "<!-->",
+            "<!--->",
+            "-",
+            "<ol><li>",
+            "<div hidden>",
+            "9<sup>",
         ] {
             let html = part.repeat(256 * 1024 / part.len());
             html_to_text(&html);

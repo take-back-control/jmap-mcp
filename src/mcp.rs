@@ -817,7 +817,19 @@ fn extract_text_body(email: &Value) -> String {
         })
         .collect();
     if !parts.is_empty() {
-        return parts.join("\n");
+        let text = parts.join("\n");
+        let has_html = body_parts(email, "textBody").any(|(is_html, value)| {
+            is_html
+                && !value["value"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+        });
+        if has_html && text.trim().is_empty() {
+            return "[This email shows no text. It may consist of pictures only.]".to_owned();
+        }
+        return text;
     }
     email
         .get("bodyValues")
