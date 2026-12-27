@@ -1037,12 +1037,13 @@ fn recipients(status: Option<&serde_json::Map<String, Value>>, email: &Value) ->
     } else if nobody_left {
         Some(
             "The mail server refused every address, so nobody gets this email. Send it again \
-             only to a corrected address.",
+             only to a corrected address, or later if the reason starts with 4 (temporary).",
         )
     } else {
         Some(
             "The email was sent, but the mail server refused the addresses in `refused`. Send it \
-             again only to a corrected address, not to the others.",
+             again only to a corrected address, or later if the reason starts with 4 (temporary), \
+             not to the others.",
         )
     };
     Recipients { refused, note }
