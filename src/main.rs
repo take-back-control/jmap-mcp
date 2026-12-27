@@ -6,6 +6,7 @@
 //! verbatim to Stalwart on every JMAP call.
 //! No per-user store and no database.
 
+mod answer;
 mod audit;
 mod audit_mailbox;
 mod auth;

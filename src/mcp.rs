@@ -274,7 +274,9 @@ pub fn token_from_ctx(ctx: &RequestContext<RoleServer>) -> Option<AccessToken> {
 fn structured_result<T: Serialize>(value: &T) -> Result<rmcp::model::CallToolResult, ErrorData> {
     let json = serde_json::to_value(value)
         .map_err(|e| ErrorData::internal_error(format!("serialize tool result: {e}"), None))?;
-    Ok(rmcp::model::CallToolResult::structured(json))
+    Ok(rmcp::model::CallToolResult::structured(
+        crate::answer::without_empty_fields(json),
+    ))
 }
 
 /// Clock skew allowed when deciding whether a validated token was still live
