@@ -4,11 +4,19 @@
 //! `<style>`) runs to the end of the email, as in a browser, so no part is
 //! searched twice. The result is still untrusted mail.
 
+use std::collections::HashMap;
+
 /// Elements whose content is not shown.
 const HIDDEN: &[&str] = &["script", "style", "title", "iframe"];
 
 /// Elements that have no content and no closing tag.
-const VOID: &[&str] = &["br", "hr", "img", "input", "link", "meta", "wbr"];
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// How many open elements are searched for one that ends without its tag.
+const IMPLIED_END_DEPTH: usize = 16;
 
 /// What browsers show for the character references 128 to 159.
 const WINDOWS_1252: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
@@ -48,14 +56,18 @@ pub fn html_to_text(html: &str) -> String {
 /// follows it, or `None` when it has no end.
 fn markup<'a>(html: &'a str, text: &mut Text) -> Option<&'a str> {
     if html.starts_with("<!--") {
-        // `<!-->` is a whole comment, and `--!>` ends one as well.
-        let mut comment = &html[2..];
+        // `<!-->` is a whole comment, and a later `--!>` ends one as well.
+        let mut at = 2;
         loop {
-            comment = &comment[comment.find("--")? + 1..];
-            let end = &comment[1..];
-            if let Some(after) = end.strip_prefix('>').or_else(|| end.strip_prefix("!>")) {
+            at += html[at..].find("--")?;
+            let end = &html[at + 2..];
+            if let Some(after) = end.strip_prefix('>') {
                 return Some(after);
             }
+            if let Some(after) = end.strip_prefix("!>").filter(|_| at >= 4) {
+                return Some(after);
+            }
+            at += 1;
         }
     }
     let inner = &html[1..];
@@ -82,9 +94,10 @@ fn markup<'a>(html: &'a str, text: &mut Text) -> Option<&'a str> {
         text.close(&name);
         return Some(after);
     }
+    text.nest(&name, hidden);
     text.open(&name, value);
-    if !VOID.contains(&name.as_str()) {
-        text.hide(&name, hidden);
+    if VOID.contains(&name.as_str()) {
+        text.leave(&name);
     }
     if HIDDEN.contains(&name.as_str()) {
         return skip_to_end_of(&name, after);
@@ -128,7 +141,16 @@ fn attribute<'a>(mut tag: &'a str, wanted: &str) -> Option<(Option<&'a str>, boo
 fn hides(style: &str) -> bool {
     let mut style = decode(style).to_ascii_lowercase();
     style.retain(|c| !c.is_whitespace());
-    style.contains("display:none") || style.contains("visibility:hidden")
+    let (mut display, mut visibility) = ("", "");
+    for (property, value) in style.split(';').filter_map(|part| part.split_once(':')) {
+        let value = value.trim_end_matches("!important");
+        match property {
+            "display" => display = value,
+            "visibility" => visibility = value,
+            _ => {}
+        }
+    }
+    display == "none" || visibility == "hidden"
 }
 
 fn skip_to_end_of<'a>(name: &str, mut html: &'a str) -> Option<&'a str> {
@@ -151,12 +173,17 @@ struct Text {
     gap: usize,
     bullet: Option<String>,
     /// The number of the last item of each open list; bullet lists have none.
-    lists: Vec<Option<u32>>,
+    lists: Vec<Option<i32>>,
     /// A raised text begins behind a digit.
     raised: bool,
-    /// The open element that hides its content, until a text in it is marked,
-    /// and how many elements of that name are open in it.
-    hidden: Option<(String, usize)>,
+    /// The open elements, and whether each hides its content.
+    open: Vec<(String, bool)>,
+    /// How many elements of each name are open.
+    names: HashMap<String, usize>,
+    /// How many open elements hide their content.
+    hiding: usize,
+    /// The end of `out` is marked as hidden.
+    marked: bool,
     preformatted: bool,
     /// The target of the open link, and where its text starts in `out`.
     link: Option<(String, usize)>,
@@ -180,8 +207,16 @@ impl Text {
     fn push(&mut self, c: char) {
         // 10<sup>6</sup> is not 106, but 1<sup>st</sup> is 1st.
         let raised = std::mem::take(&mut self.raised);
-        if raised && self.gap == 0 && !c.is_alphabetic() && !matches!(c, '.' | ',') {
+        if raised && self.gap == 0 && (c.is_ascii_digit() || matches!(c, '+' | '-' | '−')) {
             self.out.push('^');
+        }
+        // Hidden text is marked on every line, and where visible text follows.
+        let visible = !c.is_whitespace() && !matches!(c, '\u{200c}' | '\u{200d}');
+        let hidden = self.hiding > 0;
+        let new_line = self.gap >= LINE || self.out.is_empty() || self.out.ends_with('\n');
+        if visible && self.marked && !hidden && !new_line {
+            self.out.push_str(" [/hidden]");
+            self.gap = self.gap.max(SPACE);
         }
         if !self.out.is_empty() {
             self.out.push_str(["", " ", "\n", "\n\n"][self.gap]);
@@ -190,8 +225,11 @@ impl Text {
         if let Some(bullet) = self.bullet.take() {
             self.out.push_str(&bullet);
         }
-        if self.hidden.take().is_some() {
-            self.out.push_str("[hidden] ");
+        if visible {
+            if hidden && (new_line || !self.marked) {
+                self.out.push_str("[hidden] ");
+            }
+            self.marked = hidden;
         }
         self.out.push(c);
     }
@@ -214,7 +252,7 @@ impl Text {
             }
             _ => self.separate(gap_around(name)),
         }
-        let number = value.and_then(|value| value.trim().parse::<u32>().ok());
+        let number = value.and_then(|value| value.trim().parse::<i32>().ok());
         match name {
             "ol" => self.lists.push(Some(number.unwrap_or(1).saturating_sub(1))),
             "ul" => self.lists.push(None),
@@ -232,12 +270,54 @@ impl Text {
         }
     }
 
-    /// Notes that an element opened, and whether it hides its content.
-    fn hide(&mut self, name: &str, hidden: bool) {
-        match &mut self.hidden {
-            Some((open, depth)) if open == name => *depth += 1,
-            None if hidden => self.hidden = Some((name.to_owned(), 0)),
-            _ => {}
+    /// Notes that an element opened. As in a browser, some end one that is
+    /// still open: `<li>` the item before, any block a `<p>`.
+    fn nest(&mut self, name: &str, hidden: bool) {
+        let (ends, within): (&[&str], &[&str]) = match name {
+            "li" => (&["li"], &["ul", "ol"]),
+            "td" | "th" => (&["td", "th"], &["table"]),
+            "tr" => (&["tr"], &["table"]),
+            _ => (&[], &[]),
+        };
+        self.end_implied(&["p"], &["table", "td", "th"], gap_around(name) >= LINE);
+        self.end_implied(ends, within, !ends.is_empty());
+        self.open.push((name.to_owned(), hidden));
+        *self.names.entry(name.to_owned()).or_default() += 1;
+        self.hiding += usize::from(hidden);
+    }
+
+    fn end_implied(&mut self, ends: &[&str], within: &[&str], applies: bool) {
+        if !applies {
+            return;
+        }
+        let found = self
+            .open
+            .iter()
+            .rev()
+            .take(IMPLIED_END_DEPTH)
+            .map(|(name, _)| name.as_str())
+            .take_while(|name| !within.contains(name))
+            .find(|name| ends.contains(name))
+            .map(str::to_owned);
+        if let Some(name) = found {
+            self.leave(&name);
+        }
+    }
+
+    /// Ends the last open element of that name and all in it. A closing tag
+    /// without such an element means nothing.
+    fn leave(&mut self, name: &str) {
+        if self.names.get(name).is_none_or(|open| *open == 0) {
+            return;
+        }
+        while let Some((open, hidden)) = self.open.pop() {
+            self.hiding -= usize::from(hidden);
+            if let Some(count) = self.names.get_mut(&open) {
+                *count -= 1;
+            }
+            if open == name {
+                return;
+            }
         }
     }
 
@@ -252,11 +332,7 @@ impl Text {
             "pre" => self.preformatted = false,
             _ => {}
         }
-        match &mut self.hidden {
-            Some((open, 0)) if open == name => self.hidden = None,
-            Some((open, depth)) if open == name => *depth -= 1,
-            _ => {}
-        }
+        self.leave(name);
         self.separate(gap_around(name));
     }
 
@@ -431,6 +507,31 @@ mod tests {
                 "<div style=\"font-size:0; Display : NONE\"><div></div><b>x</b> y</div><p>z</p>",
                 "[hidden] x y\n\nz",
             ),
+            (
+                "<div style='display:none'><p>a</p></b><p>b</p><pre>c\nd</pre></div><p>e</p>",
+                "[hidden] a\n\n[hidden] b\n\n[hidden] c\n[hidden] d\n\ne",
+            ),
+            (
+                "Hi<span hidden>&zwnj;</span> you<span hidden> x</span>, <b>z</b><img hidden alt=i>",
+                "Hi\u{200c} you [hidden] x [/hidden] , z[hidden] i",
+            ),
+            (
+                "<a href=http://x.test style='-webkit-backface-visibility:hidden'>a</a> \
+                 <b style='display:none;display:block'>b</b>",
+                "a (http://x.test) b",
+            ),
+            (
+                "<table><col style=display:none><tr><td>a<td hidden>b<td>c</table>",
+                "a [hidden] b [/hidden] c",
+            ),
+            (
+                "<p hidden>a<p>b<ul><li hidden>c<ul><li>d</ul><li>e</ul>",
+                "[hidden] a\n\nb\n- [hidden] c\n- [hidden] d\n- e",
+            ),
+            (
+                "50<sup>%</sup> 9<sup>*</sup><ol start=0><li>a<li>b</ol>A<!--!>x-->B",
+                "50% 9*\n0. a\n1. b\nAB",
+            ),
             ("<p hidden> </p>a<img style=display:none>b", "ab"),
             (
                 "<a href='https://x.test/'>https://x.test/</a> <a href=mailto:a@x.test>a@x.test</a>",
@@ -513,12 +614,17 @@ mod tests {
             "-",
             "<ol><li>",
             "<div hidden>",
+            "<b hidden>x<br>",
+            "<b><li></li>",
+            "<b></i>",
+            "<p><b><td>",
             "9<sup>",
         ] {
             let html = part.repeat(256 * 1024 / part.len());
             html_to_text(&html);
             html_to_text(&format!("<a {html}"));
             html_to_text(&format!("<style>{html}"));
+            html_to_text(&format!("{}{html}", "<b>".repeat(50_000)));
         }
         assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }

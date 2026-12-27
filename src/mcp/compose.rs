@@ -379,7 +379,7 @@ impl JmapMcpService {
             let sent = Self::role_mailbox(&mailboxes, "sent");
 
             // Fetch the parent's envelope + threading headers.
-            let parent = self
+            let mut parent = self
                 .get_email(
                     &token.header_value(),
                     &account_id,
@@ -404,6 +404,16 @@ impl JmapMcpService {
             // Mail from a shared role address may be a colleague's.
             let personal = || owned.iter().filter(|own| !is_role_address(&own.email));
             let sent_by_me = personal().any(|own| sender.contains(&own.email.to_ascii_lowercase()));
+
+            // One's own shared address in Reply-To is for the others to answer.
+            let reply_to = email_addresses(&parent, "replyTo");
+            if sent_by_me
+                && reply_to
+                    .iter()
+                    .all(|to| owned.iter().any(|own| own.email.eq_ignore_ascii_case(to)))
+            {
+                parent["replyTo"] = Value::Null;
+            }
 
             // Prefer an explicit `from`; else the address that sent one's own
             // message; else the address this message was actually delivered to;
@@ -1516,6 +1526,8 @@ mod tests {
         with_reply_to["replyTo"] = json!([{ "email": "list@x.test" }]);
         let mut reply_to_me = json!({ "from": own, "to": to, "cc": cc });
         reply_to_me["replyTo"] = own.clone();
+        let mut reply_to_shared = reply_to_me.clone();
+        reply_to_shared["replyTo"] = json!([{ "email": "info@example.com" }]);
         for (parent, to_all, from, expected_to, expected_cc) in [
             (
                 json!({ "from": own, "to": to, "cc": cc }),
@@ -1536,6 +1548,13 @@ mod tests {
                 false,
                 "alias@example.com",
                 json!(["list@x.test"]),
+                json!([]),
+            ),
+            (
+                reply_to_shared,
+                false,
+                "alias@example.com",
+                json!(["amy@x.test"]),
                 json!([]),
             ),
             (
