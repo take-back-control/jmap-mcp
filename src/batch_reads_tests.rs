@@ -650,6 +650,15 @@ async fn recent_emails_are_those_of_the_inbox_unless_told_otherwise() {
         let out = call_tool(harness_config(&server.uri()), "list_recent_emails", args).await;
         assert_eq!(ids(&ok(&out)["emails"]), expected);
     }
+    let out = call_tool(
+        harness_config(&server.uri()),
+        "list_recent_emails",
+        json!({ "limit": 1 }),
+    )
+    .await;
+    let answer = ok(&out);
+    assert_eq!(ids(&answer["emails"]), ["e-0004"]);
+    assert_eq!(answer["total"], 4);
 }
 
 #[tokio::test]
@@ -723,4 +732,8 @@ async fn an_unknown_folder_is_not_an_empty_one() {
         let message = out["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains("list_mailboxes"), "{tool}: {out}");
     }
+    let args = json!({ "mailbox_ids": ["mb-gone"] });
+    let out = call_tool(harness_config(&server.uri()), "get_unread_summary", args).await;
+    let message = out["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("list_mailboxes"), "{out}");
 }

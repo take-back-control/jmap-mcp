@@ -943,6 +943,8 @@ pub struct EmailSummary {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ListRecentEmailsResult {
     pub emails: Vec<EmailSummary>,
+    /// All emails in the mailbox, when the server counted them.
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1303,7 +1305,8 @@ impl JmapMcpService {
                                 "accountId": account_id,
                                 "filter": { "inMailbox": mailbox_id },
                                 "sort": [ { "property": "receivedAt", "isAscending": false } ],
-                                "limit": limit
+                                "limit": limit,
+                                "calculateTotal": true
                             }),
                             "q",
                         ),
@@ -1322,6 +1325,10 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
             refuse_unknown_mailbox(&resps)?;
+            let total = resps
+                .iter()
+                .find(|(n, _, _)| n == "Email/query")
+                .and_then(|(_, p, _)| p.get("total").and_then(Value::as_u64));
             let list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
@@ -1355,7 +1362,7 @@ impl JmapMcpService {
                 })
                 .collect();
             let n = emails.len();
-            Ok::<_, ErrorData>((structured_result(&ListRecentEmailsResult { emails }), n))
+            Ok::<_, ErrorData>((structured_result(&ListRecentEmailsResult { emails, total }), n))
         }
         .instrument(span.clone())
         .await

@@ -7,6 +7,11 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ### Changed
 
 - An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
+- `list_recent_emails` returns `total`, the number of all emails in the mailbox.
+
+### Fixed
+
+- `get_unread_summary` says that a mailbox does not exist. Before, it reported 0 unread emails.
 
 ## [0.7.0] - 2026-12-28
 

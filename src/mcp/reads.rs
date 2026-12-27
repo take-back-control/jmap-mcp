@@ -662,6 +662,7 @@ impl JmapMcpService {
                 )
                 .await
                 .map_err(map_jmap_err)?;
+            super::refuse_unknown_mailbox(&resps)?;
             let list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Mailbox/get")
