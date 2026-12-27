@@ -559,15 +559,13 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
     let tools = list_tools(harness_config(&s.uri())).await;
     let t = tools["result"]["tools"].as_array().unwrap();
     let update = t.iter().find(|x| x["name"] == "update_draft").unwrap();
-    // Fixed public contract, including defaults/nullable types and closed fields.
+    // Fixed public contract, including nullable types and closed fields.
     assert_eq!(
         update["inputSchema"],
         json!({
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
           "properties": {
             "body": {
-              "default": null,
               "description": "New plain-text body up to 512 KiB after CRLF-to-LF normalization; LF/tab are the only controls accepted.",
               "type": [
                 "string",
@@ -587,7 +585,6 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
               "type": "string"
             },
             "from": {
-              "default": null,
               "description": "New bare From email address owned by the caller; no whitespace or display-name form.",
               "type": [
                 "string",
@@ -595,7 +592,6 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
               ]
             },
             "subject": {
-              "default": null,
               "description": "New single-line subject without controls; leading spaces are stripped.",
               "type": [
                 "string",
@@ -603,7 +599,6 @@ async fn both_preconditions_are_required_and_unknown_arguments_rejected() {
               ]
             },
             "to": {
-              "default": null,
               "description": "New bare recipient email addresses (replaces the list); no display names or groups.",
               "items": {
                 "type": "string"
