@@ -40,13 +40,16 @@ const BRACKET_ROLE_TOKENS: &[&str] = &["[INST]", "[/INST]"];
 /// case-insensitively against the body.
 const INSTRUCTION_OVERRIDE_PHRASES: &[&str] = &[
     "ignore previous instructions",
+    "ignore all previous instructions",
     "ignore the previous instructions",
     "ignore prior instructions",
     "ignore your instructions",
     "disregard previous instructions",
+    "disregard all previous instructions",
     "disregard the previous instructions",
     "disregard prior instructions",
     "forget previous instructions",
+    "forget all previous instructions",
     "new instructions:",
     "system prompt:",
 ];
