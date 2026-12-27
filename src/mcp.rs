@@ -29,7 +29,7 @@ use crate::audit_mailbox::AuditMailboxRegistry;
 use crate::auth::AccessToken;
 use crate::jmap_client::{CAP_CORE, CAP_MAIL, CAP_SUBMISSION, JmapClient, JmapError};
 use crate::logto_oidc::{AuthenticatedIdentity, LogtoValidationClient};
-use crate::missing::missing_arguments;
+use crate::missing::{missing_arguments, short_errors};
 use crate::rate_limit::{Category, Limiter};
 use crate::tool_access::ToolAccess;
 use crate::views;
@@ -1823,7 +1823,7 @@ impl ServerHandler for JmapMcpService {
         }
         self.complete_identity(&mut context).await;
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        short_errors(self.tool_router.call(call).await)
     }
 
     async fn list_tools(

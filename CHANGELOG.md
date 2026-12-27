@@ -2,7 +2,7 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
-## [0.7.0] - 2026-12-27
+## [0.7.0] - 2026-12-28
 
 ### Added
 
@@ -17,7 +17,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ### Changed
 
 - `reply_email` and `forward_email` mark the original as answered or forwarded, as mail programs do.
-- `reply_email` and `forward_email` need no `from` when the mailbox has only one personal address.
+- `reply_email` and `forward_email` need no `from` when the mailbox has only one personal address. Their results name the address used in `from`.
 - The description of `search_emails` says that only whole words are found.
 - A call that lacks arguments is told all of them at once, each with its description, instead of only the first name.
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
@@ -28,8 +28,10 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
-- An address without `@` stops the sending. Before, the email went to the other recipients without a word, or stayed in Drafts.
+- A recipient that is not one plain address, such as `Bob`, `Bob <bob@example.com>` or two addresses in one entry, stops the sending. Before, the email went to the other recipients without a word, or stayed in Drafts.
+- `reply_email` leaves out entries of the original that have no usable address, and answers to `From` when `Reply-To` has none.
 - `list_recent_emails`, `search_emails` and `list_emails_since` say that a folder does not exist. Before, it looked empty.
+- An error no longer repeats an oversized argument in full.
 
 ## [0.6.0] - 2026-12-25
 
