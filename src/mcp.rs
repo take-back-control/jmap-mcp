@@ -1826,12 +1826,17 @@ impl ServerHandler for JmapMcpService {
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(
+            .with_instructions(format!(
                 "jmap-mcp: read, search, send, and organise email in a Stalwart \
              mailbox on the authenticated user's behalf over JMAP. Use \
              `list_mailboxes` to discover folder ids, then `list_recent_emails` \
-             / `read_email` to read and `send_email` to send.",
-            )
+             / `read_email` to read{}.",
+                if self.tool_router.has_route("send_email") {
+                    " and `send_email` to send"
+                } else {
+                    ""
+                }
+            ))
     }
 }
 

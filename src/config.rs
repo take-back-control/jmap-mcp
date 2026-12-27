@@ -273,6 +273,10 @@ fn validate_url(url: &str, key: &str) -> Result<()> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         anyhow::bail!("{key} must be an absolute http(s) URL, got: {url}");
     }
+    let host = url.split('/').nth(2).unwrap_or_default();
+    if host.contains('@') {
+        anyhow::bail!("{key} must not contain a user name or password");
+    }
     Ok(())
 }
 
@@ -537,6 +541,13 @@ mod extra_from_address_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_with_a_login_is_refused_without_repeating_it() {
+        let error = validate_url("https://user:s3cret@mail.example.org", "KEY").unwrap_err();
+        assert!(!error.to_string().contains("s3cret"));
+        assert!(validate_url("https://mail.example.org/a@b", "KEY").is_ok());
+    }
 
     #[test]
     fn trusted_proxy_hops_defaults_to_one_proxy() {

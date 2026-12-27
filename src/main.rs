@@ -16,6 +16,7 @@ mod config;
 mod content_sandbox;
 #[cfg(test)]
 mod draft_tests;
+mod error_page;
 mod http_log;
 mod jmap_client;
 mod last_used;
@@ -109,6 +110,8 @@ async fn main() -> Result<()> {
 fn check_config() -> Result<()> {
     let cfg = Config::from_env()?;
     let tools = JmapMcpService::router(&cfg.tool_access)?.list_all();
+    // Also finds mistakes that only show when the parts are put together.
+    drop(build_app(cfg.clone())?);
     println!("Settings are valid.");
     println!(
         "Address:    {}",
@@ -283,6 +286,7 @@ fn build_router(
                 .route("/authorize", get(oauth_proxy::authorize))
                 .route("/oauth/callback", get(oauth_proxy::callback))
                 .route("/token", post(oauth_proxy::token))
+                .layer(middleware::from_fn(error_page::readable))
                 .with_state(oauth_proxy::OAuthProxyState::new(
                     &cfg.authorization_server,
                     &cfg.resource_url,
