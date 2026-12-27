@@ -2,6 +2,12 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
+## [Unreleased]
+
+### Changed
+
+- An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
+
 ## [0.7.0] - 2026-12-28
 
 ### Added
