@@ -232,7 +232,9 @@ impl wiremock::Respond for MailBackend {
                 "Mailbox/get" => Ok(json!({ "list": [
                     { "id": "mb-archive", "role": "archive" },
                     { "id": "mb-inbox", "role": "inbox" },
-                ] })),
+                ], "notFound": args["ids"].as_array().into_iter().flatten()
+                    .filter(|id| !matches!(id.as_str(), Some("mb-archive" | "mb-inbox")))
+                    .collect::<Vec<_>>() })),
                 other => Err(("unknownMethod", format!("unexpected method {other}"))),
             };
             match answer {
@@ -463,7 +465,7 @@ async fn since_state_returns_only_what_changed() {
     assert_eq!(sent.len(), 1);
     assert_eq!(
         methods(&sent[0]),
-        vec!["Email/changes", "Email/get", "Email/get"]
+        vec!["Email/changes", "Email/get", "Email/get", "Mailbox/get"]
     );
     assert_eq!(sent[0]["methodCalls"][0][1]["maxChanges"], json!(100));
 }
@@ -700,4 +702,25 @@ async fn a_search_without_a_usable_condition_is_refused() {
         assert!(out["error"]["message"].is_string(), "{args}: {out}");
     }
     assert!(requests(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_folder_is_not_an_empty_one() {
+    let server = mock(backend(1)).await;
+    for (tool, more) in [
+        ("list_recent_emails", json!({})),
+        ("search_emails", json!({ "query": "x" })),
+        (
+            "list_emails_since",
+            json!({ "received_after": "2026-11-01T00:00:00Z" }),
+        ),
+    ] {
+        let mut args = json!({ "mailbox_id": "mb-gone" });
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let out = call_tool(harness_config(&server.uri()), tool, args).await;
+        let message = out["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("list_mailboxes"), "{tool}: {out}");
+    }
 }

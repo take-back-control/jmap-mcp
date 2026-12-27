@@ -431,6 +431,8 @@ impl JmapMcpService {
                 )
                 .await?;
 
+            self.mark_done(&token.header_value(), &account_id, &eid, "$answered")
+                .await;
             structured_result(&ReplyEmailResult {
                 reply_email_id,
                 submission_id,
@@ -566,6 +568,8 @@ impl JmapMcpService {
                 )
                 .await?;
 
+            self.mark_done(&token.header_value(), &account_id, &eid, "$forwarded")
+                .await;
             structured_result(&ForwardEmailResult {
                 forward_email_id,
                 submission_id,
@@ -746,6 +750,7 @@ impl JmapMcpService {
         from: &ChosenFrom,
         email: Value,
     ) -> Result<(String, String), ErrorData> {
+        refuse_non_addresses(&email)?;
         let mut patch = json!({ "keywords/$draft": null, "keywords/$seen": true });
         if let Some(sent) = sent {
             patch[format!("mailboxIds/{sent}")] = Value::Bool(true);
@@ -793,6 +798,27 @@ impl JmapMcpService {
         Ok((email_id, submission_id))
     }
 
+    /// Mark the original as answered or forwarded, as mail programs do. The new
+    /// email is out by now, so a failure here must not look like a failed send.
+    async fn mark_done(&self, token: &str, account_id: &str, email_id: &str, keyword: &str) {
+        let update = json!({ email_id: { format!("keywords/{keyword}"): true } });
+        let marked = self
+            .jmap
+            .call(
+                token,
+                &[CAP_CORE, CAP_MAIL],
+                vec![(
+                    "Email/set",
+                    json!({ "accountId": account_id, "update": update }),
+                    "k",
+                )],
+            )
+            .await;
+        if let Err(error) = marked {
+            tracing::warn!(%error, keyword, "the original could not be marked");
+        }
+    }
+
     /// Fetch a single email by id with the requested properties.
     async fn get_email(
         &self,
@@ -833,6 +859,32 @@ impl JmapMcpService {
 }
 
 // ----- module-level helpers -----
+
+/// Stalwart drops a recipient that is no address and sends to the others, or
+/// leaves the email in Drafts when none is left.
+fn refuse_non_addresses(email: &Value) -> Result<(), ErrorData> {
+    let wrong: Vec<&str> = ["to", "cc", "bcc"]
+        .iter()
+        .flat_map(|field| email[field].as_array().into_iter().flatten())
+        .filter_map(|recipient| recipient["email"].as_str())
+        .filter(|address| {
+            address
+                .trim()
+                .rsplit_once('@')
+                .is_none_or(|(local, domain)| local.is_empty() || domain.is_empty())
+        })
+        .collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    Err(ErrorData::invalid_params(
+        format!(
+            "not an email address: {}. Nothing was sent",
+            wrong.join(", ")
+        ),
+        None,
+    ))
+}
 
 /// The body of a forward, the `Email` list it belongs in and its type. An
 /// HTML-only email lists its HTML in `textBody`, so that is sent as HTML.
@@ -1114,7 +1166,12 @@ mod tests {
         );
 
         let requests = server.received_requests().await.unwrap();
-        let sent: Value = requests.last().unwrap().body_json().unwrap();
+        let marked: Value = requests.last().unwrap().body_json().unwrap();
+        assert_eq!(
+            marked["methodCalls"][0][1]["update"],
+            json!({ "E1": { "keywords/$answered": true } })
+        );
+        let sent: Value = requests[requests.len() - 2].body_json().unwrap();
         let draft = &sent["methodCalls"][0][1]["create"]["draft"];
         assert_eq!(
             draft["to"],
@@ -1125,6 +1182,16 @@ mod tests {
         let own_mail = json!({ "from": [ { "email": "bob@example.com" } ] });
         let (to, _) = reply_recipients(&own_mail, true, &["bob@example.com"]);
         assert_eq!(to, raw_addr_objs(&own_mail, "from"));
+    }
+
+    #[test]
+    fn a_recipient_without_an_address_stops_the_sending() {
+        let email = json!({
+            "to": [{ "email": "amy@x.test" }, { "email": "Bob" }], "bcc": [{ "email": "@x.test" }]
+        });
+        let error = refuse_non_addresses(&email).unwrap_err();
+        assert!(error.message.contains("Bob, @x.test"), "{}", error.message);
+        assert!(refuse_non_addresses(&json!({ "to": [{ "email": "amy@x.test" }] })).is_ok());
     }
 
     #[tokio::test]

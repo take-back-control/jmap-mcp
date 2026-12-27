@@ -382,6 +382,32 @@ const ROLE_LOCAL_PARTS: &[&str] = &[
     "www",
 ];
 
+/// Asks along with a query whether its mailbox exists: Stalwart answers a query
+/// in an unknown one with nothing, which reads as an empty folder.
+fn mailbox_check(account_id: &str, mailbox_id: &str) -> (&'static str, Value, &'static str) {
+    (
+        "Mailbox/get",
+        json!({ "accountId": account_id, "ids": [mailbox_id], "properties": ["id"] }),
+        "m",
+    )
+}
+
+fn refuse_unknown_mailbox(resps: &[(String, Value, String)]) -> Result<(), ErrorData> {
+    let unknown = resps.iter().any(|(name, payload, _)| {
+        name == "Mailbox/get"
+            && payload["notFound"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+    });
+    if unknown {
+        return Err(ErrorData::invalid_params(
+            "mailbox_id: not found; take it from list_mailboxes",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 /// Is this a shared/role address rather than a person's?
 pub fn is_role_address(email: &str) -> bool {
     let local = email
@@ -399,7 +425,8 @@ pub fn is_role_address(email: &str) -> bool {
 ///
 /// Priority: explicit `from` → an address in `preferred` (e.g. the address a
 /// message being replied to was delivered to) → the signed-in user. If none
-/// apply, refuse and name the options rather than guess.
+/// apply, the only personal address there is; with several, refuse and name the
+/// options rather than guess.
 ///
 /// Role addresses are refused as a `From` in every path: they are shared
 /// receiving inboxes, and sending as one misattributes a personal message.
@@ -455,6 +482,11 @@ fn choose_from_address(
                 session_email
                     .and_then(find)
                     .filter(|a| !is_role_address(&a.email))
+            })
+            .or_else(|| {
+                let mut personal = owned.iter().filter(|a| !is_role_address(&a.email));
+                let only = personal.next()?;
+                personal.next().is_none().then(|| only.clone())
             })
             .ok_or_else(|| {
                 ErrorData::invalid_params(
@@ -1284,10 +1316,12 @@ impl JmapMcpService {
                             }),
                             "g",
                         ),
+                        mailbox_check(&account_id, &mailbox_id),
                     ],
                 )
                 .await
                 .map_err(map_jmap_err)?;
+            refuse_unknown_mailbox(&resps)?;
             let list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
@@ -2181,6 +2215,14 @@ mod tests {
             // The suggestion list must not offer another role address.
             assert!(!m.contains("team@example.org, postmaster"), "{m}");
         }
+    }
+
+    #[test]
+    fn the_only_personal_address_needs_no_from() {
+        let mut owned = org_mailbox();
+        owned.retain(|a| is_role_address(&a.email) || a.email == "alice@example.org");
+        let chosen = choose_from_address(&owned, None, &[], None).unwrap();
+        assert_eq!(chosen.email, "alice@example.org");
     }
 
     /// A role address is never selected implicitly either.

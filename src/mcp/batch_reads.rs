@@ -195,6 +195,11 @@ struct ListRequest {
 }
 
 impl ListRequest {
+    fn mailbox_check(&self, account_id: &str) -> Option<(&'static str, Value, &'static str)> {
+        let id = self.mailbox_id.as_deref()?;
+        Some(super::mailbox_check(account_id, id))
+    }
+
     fn new(params: &ListEmailsSinceParams) -> Result<Self, ErrorData> {
         if params
             .mailbox_id
@@ -443,7 +448,7 @@ fn query_calls(
     account_id: &str,
     position: u32,
 ) -> Vec<(&'static str, Value, &'static str)> {
-    vec![
+    let mut calls = vec![
         (
             "Email/get",
             json!({ "accountId": account_id, "ids": [], "properties": ["id"] }),
@@ -471,7 +476,9 @@ fn query_calls(
             }),
             "g",
         ),
-    ]
+    ];
+    calls.extend(req.mailbox_check(account_id));
+    calls
 }
 
 fn query_result(
@@ -481,6 +488,7 @@ fn query_result(
     position: u32,
     mode: ListMode,
 ) -> Result<ListEmailsSinceResult, ErrorData> {
+    super::refuse_unknown_mailbox(resps)?;
     let state_payload = response_for(resps, "Email/get", "s")?;
     check_account(state_payload, "Email/get", account_id)?;
     let state = state_payload
@@ -540,7 +548,7 @@ fn changes_calls(
             "properties": HEADER_PROPERTIES,
         })
     };
-    vec![
+    let mut calls = vec![
         (
             "Email/changes",
             json!({ "accountId": account_id, "sinceState": since, "maxChanges": req.limit }),
@@ -548,7 +556,9 @@ fn changes_calls(
         ),
         ("Email/get", get("/created"), "gc"),
         ("Email/get", get("/updated"), "gu"),
-    ]
+    ];
+    calls.extend(req.mailbox_check(account_id));
+    calls
 }
 
 fn changes_result(
@@ -558,6 +568,7 @@ fn changes_result(
     since: &str,
 ) -> Result<ListEmailsSinceResult, ErrorData> {
     const M: &str = "Email/changes";
+    super::refuse_unknown_mailbox(resps)?;
     let c = response_for(resps, M, "c")?;
     check_account(c, M, account_id)?;
     match c.get("oldState").and_then(Value::as_str) {

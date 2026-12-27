@@ -72,7 +72,15 @@ impl SearchEmailsParams {
                 10 => format!("{moment}T00:00:00Z"),
                 _ => moment.clone(),
             };
-            super::query_ids::validated_utc_date(field, &moment)?;
+            super::query_ids::validated_utc_date(field, &moment).map_err(|_| {
+                ErrorData::invalid_params(
+                    format!(
+                        "{field} must be a day such as 2026-12-31 or a moment in UTC such as \
+                         2026-12-31T09:30:00Z"
+                    ),
+                    None,
+                )
+            })?;
             filter.insert(key.to_owned(), json!(moment));
         }
         if filter.is_empty() {
@@ -346,12 +354,16 @@ impl JmapMcpService {
             let limit = capped_email_limit(params.limit);
 
             // Email/query → Email/get via back-reference in one round-trip.
+            let mailbox = params
+                .mailbox_id
+                .as_deref()
+                .map(|id| super::mailbox_check(&account_id, id));
             let resps = self
                 .jmap
                 .call(
                     &token.header_value(),
                     &[CAP_CORE, CAP_MAIL],
-                    vec![
+                    [
                         (
                             "Email/query",
                             json!({
@@ -372,10 +384,14 @@ impl JmapMcpService {
                             }),
                             "g",
                         ),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(mailbox)
+                    .collect(),
                 )
                 .await
                 .map_err(map_jmap_err)?;
+            super::refuse_unknown_mailbox(&resps)?;
 
             let total = resps
                 .iter()

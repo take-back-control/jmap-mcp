@@ -16,12 +16,19 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- `reply_email` and `forward_email` mark the original as answered or forwarded, as mail programs do.
+- `reply_email` and `forward_email` need no `from` when the mailbox has only one personal address.
 - A call that lacks arguments is told all of them at once, each with its description, instead of only the first name.
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
 - Entries of a list no longer carry fields that are empty (`null`, `""`, `[]`), which makes long answers shorter.
 - MCP library rmcp 3.17. A session no longer ends while a request is running, and a malformed request is answered with 400.
 - Server addresses in the settings must not contain a user name or password.
 - A new session no longer builds the tool list again.
+
+### Fixed
+
+- An address without `@` stops the sending. Before, the email went to the other recipients without a word, or stayed in Drafts.
+- `list_recent_emails`, `search_emails` and `list_emails_since` say that a folder does not exist. Before, it looked empty.
 
 ## [0.6.0] - 2026-12-25
 
