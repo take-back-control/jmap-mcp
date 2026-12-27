@@ -13,6 +13,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- MCP library rmcp 3.17. A session no longer ends while a request is running, and a malformed request is answered with 400.
 - A new session no longer builds the tool list again.
 
 ## [0.6.0] - 2026-12-25
