@@ -2,7 +2,7 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-28
 
 ### Changed
 
