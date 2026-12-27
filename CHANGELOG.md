@@ -18,6 +18,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 - `reply_email` and `forward_email` mark the original as answered or forwarded, as mail programs do.
 - `reply_email` and `forward_email` need no `from` when the mailbox has only one personal address.
+- The description of `search_emails` says that only whole words are found.
 - A call that lacks arguments is told all of them at once, each with its description, instead of only the first name.
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
 - Entries of a list no longer carry fields that are empty (`null`, `""`, `[]`), which makes long answers shorter.

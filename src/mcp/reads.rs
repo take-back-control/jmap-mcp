@@ -28,10 +28,11 @@ pub struct GetMailboxInfoResult {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchEmailsParams {
-    /// Full-text query to match against email content.
+    /// Whole words that must all occur in subject, text or addresses; "in quotes" for an exact
+    /// phrase. Parts of words and wildcards find nothing.
     #[serde(default)]
     pub query: Option<String>,
-    /// Only emails whose sender's name or address contains this.
+    /// Only emails from this sender: a whole name, address or domain.
     #[serde(default)]
     pub from: Option<String>,
     /// Only unread emails.
