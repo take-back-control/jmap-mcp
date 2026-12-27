@@ -10,6 +10,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `JMAP_MCP_READ_ONLY`, `JMAP_MCP_TOOLS` and `JMAP_MCP_DISABLED_TOOLS` choose which tools the server offers.
 - `--check-config` checks the settings and prints which tools are on, without starting the server.
 - The server's address shows a page with instructions for connecting when opened in a browser.
+- `search_emails` finds mail by sender (`from`), date (`received_after`, `received_before`) and unread state (`unread_only`), with or without text. Its results carry `thread_id` and `keywords`.
+- `list_recent_emails` lists the Inbox when `mailbox_id` is left out.
 - A sign-in error shows a readable page in a browser. Apps get the same answer as before.
 
 ### Changed

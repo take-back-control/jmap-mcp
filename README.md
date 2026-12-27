@@ -31,7 +31,7 @@ for services you run or own.
 | `list_emails_since` | read | List compact email headers (id, thread, from, first To/Cc, subject, received time, preview, keywords, mailboxes) in one call, up to 200 at a time. |
 | `list_mailboxes` | read | List all mailboxes (folders) with their roles and unread/total message counts. |
 | `list_recent_activity` | read | List mailboxes ranked by unread activity, with unread and total message counts. |
-| `list_recent_emails` | read | List recent emails in a mailbox, newest first. |
+| `list_recent_emails` | read | List recent emails in a mailbox (the Inbox by default), newest first. |
 | `mark_as_not_spam` | write · destructive | Mark emails as not spam by moving them back into the Inbox, replacing all existing mailbox memberships. |
 | `mark_as_spam` | write · destructive | Mark emails as spam by moving them into the Junk mailbox, replacing all existing mailbox memberships. |
 | `mark_read` | write · additive | Mark emails as read by adding the $seen keyword. |
@@ -44,7 +44,7 @@ for services you run or own.
 | `rename_mailbox` | write · destructive | Rename an existing mailbox (folder) by id. |
 | `reply_email` | write · additive · reaches others | Reply to an email by id. The answer goes to `Reply-To` when the original has one; the result names the addresses used. |
 | `save_draft` | write · additive | Save a plain-text draft with bare addresses; never send. |
-| `search_emails` | read | Search emails by full-text query, optionally within one mailbox. |
+| `search_emails` | read | Search emails by text, sender, date and unread state, in one mailbox or all. |
 | `send_email` | write · additive · reaches others | Send an email, plain-text or plain-text plus HTML. |
 | `send_email_with_attachments` | write · additive · reaches others | Send a plain-text email with attachments, about 3 MB in total. |
 | `send_email_with_url_attachment` | write · additive · reaches others | Send a plain-text email with one attachment fetched from a public HTTPS URL (SSRF-guarded). |

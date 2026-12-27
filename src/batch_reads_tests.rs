@@ -123,6 +123,21 @@ impl MailBackend {
                     .as_str()
                     .is_none_or(|a| e["receivedAt"].as_str().unwrap() >= a)
             })
+            .filter(|e| {
+                filter["before"]
+                    .as_str()
+                    .is_none_or(|b| e["receivedAt"].as_str().unwrap() < b)
+            })
+            .filter(|e| {
+                filter["notKeyword"]
+                    .as_str()
+                    .is_none_or(|k| e["keywords"][k].is_null())
+            })
+            .filter(|e| {
+                filter["from"]
+                    .as_str()
+                    .is_none_or(|from| e["from"].to_string().contains(from))
+            })
             .collect();
         let position = usize::try_from(args["position"].as_u64().unwrap_or(0)).unwrap();
         let limit = usize::try_from(args["limit"].as_u64().unwrap_or(u64::MAX)).unwrap();
@@ -214,6 +229,10 @@ impl wiremock::Respond for MailBackend {
                 "Email/get" => Ok(self.email_get(args, &resolve_ids(args, &done))),
                 "Email/query" => self.email_query(args),
                 "Email/changes" => self.email_changes(args),
+                "Mailbox/get" => Ok(json!({ "list": [
+                    { "id": "mb-archive", "role": "archive" },
+                    { "id": "mb-inbox", "role": "inbox" },
+                ] })),
                 other => Err(("unknownMethod", format!("unexpected method {other}"))),
             };
             match answer {
@@ -617,4 +636,68 @@ async fn get_emails_refuses_more_than_100_ids_before_the_backend_is_asked() {
     .await;
     assert_ne!(out["result"]["isError"].as_bool(), Some(false), "{out}");
     assert!(requests(&stalwart).await.is_empty());
+}
+
+#[tokio::test]
+async fn recent_emails_are_those_of_the_inbox_unless_told_otherwise() {
+    let server = mock(backend(5)).await;
+    for (args, expected) in [
+        (json!({}), vec!["e-0004", "e-0002", "e-0001", "e-0000"]),
+        (json!({ "mailbox_id": "mb-archive" }), vec!["e-0003"]),
+    ] {
+        let out = call_tool(harness_config(&server.uri()), "list_recent_emails", args).await;
+        assert_eq!(ids(&ok(&out)["emails"]), expected);
+    }
+}
+
+#[tokio::test]
+async fn a_search_needs_no_text_and_combines_its_conditions() {
+    let mut mails = backend(6);
+    // Newest first, so these are e-0005 and e-0001.
+    mails.emails[0]["keywords"] = json!({});
+    mails.emails[4]["keywords"] = json!({});
+    mails.emails[4]["from"] = json!([{ "email": "carol@example.net" }]);
+    let server = mock(mails).await;
+    for (args, expected) in [
+        (json!({ "unread_only": true }), vec!["e-0005", "e-0001"]),
+        (
+            json!({ "unread_only": true, "from": " carol " }),
+            vec!["e-0001"],
+        ),
+        (
+            json!({ "received_after": "2026-11-26T00:04:00Z", "received_before": "2026-11-27" }),
+            vec!["e-0005", "e-0004"],
+        ),
+        (json!({ "received_before": "2026-11-26" }), vec![]),
+        (
+            json!({ "from": "alice", "mailbox_id": "mb-archive" }),
+            vec!["e-0003"],
+        ),
+    ] {
+        let out = call_tool(harness_config(&server.uri()), "search_emails", args.clone()).await;
+        assert_eq!(ids(&ok(&out)["results"]), expected, "{args}");
+    }
+    // None of them has a passage to show, so none was asked for.
+    let asked = requests(&server).await;
+    assert!(
+        asked
+            .iter()
+            .flat_map(methods)
+            .all(|m| m != "SearchSnippet/get")
+    );
+}
+
+#[tokio::test]
+async fn a_search_without_a_usable_condition_is_refused() {
+    let server = mock(backend(1)).await;
+    for args in [
+        json!({}),
+        json!({ "query": " ", "mailbox_id": "mb-inbox" }),
+        json!({ "received_after": "yesterday" }),
+        json!({ "received_after": "2026-13-01" }),
+    ] {
+        let out = call_tool(harness_config(&server.uri()), "search_emails", args.clone()).await;
+        assert!(out["error"]["message"].is_string(), "{args}: {out}");
+    }
+    assert!(requests(&server).await.is_empty());
 }
