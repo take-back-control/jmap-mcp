@@ -32,9 +32,12 @@ mod origin_allowlist;
 mod query_ids_tests;
 mod rate_limit;
 mod session;
+mod start_page;
 mod telemetry;
 mod token_introspect;
+mod tool_access;
 mod url_safety;
+mod views;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -48,6 +51,7 @@ use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest};
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
@@ -80,6 +84,11 @@ const DEFAULT_LOG_FILTER: &str =
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--check-config") => return check_config(),
+        Some(other) => anyhow::bail!("unknown option {other}; the only one is --check-config"),
+    }
     init_tracing();
     metrics::init();
     let cfg = Config::from_env()?;
@@ -93,6 +102,30 @@ async fn main() -> Result<()> {
     let metrics_listener = TcpListener::bind(metrics_bind_addr).await?;
     info!(%metrics_bind_addr, "jmap-mcp metrics listening (internal)");
     serve(listener, app, metrics_listener).await
+}
+
+/// Reads all settings, prints what they lead to and exits. Contacts nobody.
+#[allow(clippy::print_stdout)]
+fn check_config() -> Result<()> {
+    let cfg = Config::from_env()?;
+    let tools = JmapMcpService::router(&cfg.tool_access)?.list_all();
+    println!("Settings are valid.");
+    println!(
+        "Address:    {}",
+        oauth_metadata::mcp_resource(&cfg.resource_url)
+    );
+    println!("Sign-in:    {}", cfg.authorization_server);
+    println!("Mail:       {}", cfg.stalwart_jmap_base_url);
+    println!("Tools ({}):", tools.len());
+    for tool in tools {
+        let reads = tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true);
+        println!(
+            "  {} ({})",
+            tool.name,
+            if reads { "reads" } else { "changes data" }
+        );
+    }
+    Ok(())
 }
 
 /// Serves until SIGTERM or SIGINT, then lets running requests finish for up
@@ -136,6 +169,7 @@ fn build_app(cfg: Config) -> Result<Router> {
     );
     let download_max_bytes = cfg.download_max_bytes;
     let upload_max_bytes = cfg.upload_max_bytes;
+    let tools = Arc::new(JmapMcpService::router(&cfg.tool_access)?);
     Ok(build_router(
         cfg,
         auth_state,
@@ -144,6 +178,7 @@ fn build_app(cfg: Config) -> Result<Router> {
         limiter,
         download_max_bytes,
         upload_max_bytes,
+        tools,
     ))
 }
 
@@ -156,6 +191,7 @@ fn build_router(
     limiter: Arc<Limiter>,
     download_max_bytes: u64,
     upload_max_bytes: usize,
+    tools: Arc<ToolRouter<JmapMcpService>>,
 ) -> Router {
     let resource_host = parse_host(&cfg.resource_url);
     let mut allowed_hosts: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
@@ -181,6 +217,7 @@ fn build_router(
                 upload_max_bytes,
                 audit_registry.clone(),
                 Arc::clone(&extra_from_addresses),
+                Arc::clone(&tools),
             ))
         },
         Arc::new(session::CappedSessionManager::new()),
@@ -213,6 +250,10 @@ fn build_router(
         .with_state(auth_state);
 
     Router::new()
+        .route(
+            "/",
+            get(start_page::show).with_state(start_page::StartPage::new(&oauth_metadata::mcp_resource(&cfg.resource_url))),
+        )
         .route("/health", get(health))
         .route(
             "/.well-known/oauth-protected-resource",
@@ -451,6 +492,7 @@ mod tests {
             app_password_limiter: Arc::new(AppPasswordLimiter::new()),
         };
         let limiter = Arc::new(crate::rate_limit::Limiter::new(100_000, 100_000).unwrap());
+        let tools = Arc::new(JmapMcpService::router(&cfg.tool_access).unwrap());
         build_router(
             cfg,
             auth_state,
@@ -459,6 +501,7 @@ mod tests {
             limiter,
             5 * 1024 * 1024,
             10 * 1024 * 1024,
+            tools,
         )
     }
 

@@ -30,6 +30,8 @@ use crate::auth::AccessToken;
 use crate::jmap_client::{CAP_CORE, CAP_MAIL, CAP_SUBMISSION, JmapClient, JmapError};
 use crate::logto_oidc::{AuthenticatedIdentity, LogtoValidationClient};
 use crate::rate_limit::{Category, Limiter};
+use crate::tool_access::ToolAccess;
+use crate::views;
 
 // Tool groups live in child modules so they can access this module's private
 // `JmapMcpService` internals + helpers directly (Rust privacy: a descendant
@@ -64,7 +66,7 @@ pub struct JmapMcpService {
     /// Operator-declared sendable addresses, merged into the mailbox's owned
     /// addresses. See `JMAP_MCP_EXTRA_FROM_ADDRESSES`.
     extra_from_addresses: Arc<Vec<crate::config::OwnedFromAddress>>,
-    tool_router: ToolRouter<Self>,
+    tool_router: Arc<ToolRouter<Self>>,
 }
 
 impl std::fmt::Debug for JmapMcpService {
@@ -74,7 +76,8 @@ impl std::fmt::Debug for JmapMcpService {
 }
 
 impl JmapMcpService {
-    pub fn new(
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
         jmap: JmapClient,
         logto: LogtoValidationClient,
         rate_limiter: Arc<Limiter>,
@@ -82,6 +85,7 @@ impl JmapMcpService {
         upload_max_bytes: usize,
         audit_registry: AuditMailboxRegistry,
         extra_from_addresses: Arc<Vec<crate::config::OwnedFromAddress>>,
+        tool_router: Arc<ToolRouter<Self>>,
     ) -> Self {
         Self {
             jmap,
@@ -91,18 +95,39 @@ impl JmapMcpService {
             upload_max_bytes,
             audit_registry,
             extra_from_addresses,
-            tool_router: Self::core_router()
-                + Self::reads_router()
-                + Self::flags_router()
-                + Self::compose_router()
-                + Self::delete_router()
-                + Self::attachments_router()
-                + Self::mailbox_mgmt_router()
-                + Self::spam_router()
-                + Self::profile_router()
-                + Self::query_ids_router()
-                + Self::batch_reads_router(),
+            tool_router,
         }
+    }
+
+    fn every_tool() -> ToolRouter<Self> {
+        Self::core_router()
+            + Self::reads_router()
+            + Self::flags_router()
+            + Self::compose_router()
+            + Self::delete_router()
+            + Self::attachments_router()
+            + Self::mailbox_mgmt_router()
+            + Self::spam_router()
+            + Self::profile_router()
+            + Self::query_ids_router()
+            + Self::batch_reads_router()
+    }
+
+    /// The tools the operator left on, each with its view.
+    pub fn router(access: &ToolAccess) -> anyhow::Result<ToolRouter<Self>> {
+        let mut router = Self::every_tool();
+        for name in access.switched_off(&router.list_all())? {
+            router.remove_route(&name);
+        }
+        for route in router.map.values_mut() {
+            views::attach(&mut route.attr);
+        }
+        Ok(router)
+    }
+
+    #[cfg(test)]
+    pub fn all_tools() -> Vec<rmcp::model::Tool> {
+        Self::every_tool().list_all()
     }
 
     /// React to a Stalwart auth rejection (`AUTH_EXPIRED_CODE` out of
@@ -1770,8 +1795,33 @@ impl ServerHandler for JmapMcpService {
         >())
     }
 
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, ErrorData> {
+        refuse_session_less(&context)?;
+        Ok(rmcp::model::ListResourcesResult::with_all_items(
+            views::list(),
+        ))
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+        refuse_session_less(&context)?;
+        Ok(rmcp::model::ReadResourceResult::new(vec![views::read(&request.uri)?]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build();
+        capabilities.extensions = Some(views::extensions());
+        ServerConfig::new(capabilities)
             .with_server_info(rmcp::model::Implementation::new(
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
@@ -1951,6 +2001,7 @@ mod tests {
                 owner: "alice@example.org".into(),
                 email: "alice@example.com".into(),
             }]),
+            Arc::new(JmapMcpService::router(&ToolAccess::default()).unwrap()),
         );
 
         let owned = svc

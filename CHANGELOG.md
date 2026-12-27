@@ -2,6 +2,19 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
+## [Unreleased]
+
+### Added
+
+- Messages appear as a list that opens them in place in clients that support MCP Apps. Other clients get the same text as before.
+- `JMAP_MCP_READ_ONLY`, `JMAP_MCP_TOOLS` and `JMAP_MCP_DISABLED_TOOLS` choose which tools the server offers.
+- `--check-config` checks the settings and prints which tools are on, without starting the server.
+- The server's address shows a page with instructions for connecting when opened in a browser.
+
+### Changed
+
+- A new session no longer builds the tool list again.
+
 ## [0.6.0] - 2026-12-25
 
 ### Security

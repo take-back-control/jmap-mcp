@@ -13,6 +13,7 @@ use std::str::FromStr;
 use anyhow::{Context, Result};
 
 use crate::oauth_redirect;
+use crate::tool_access::ToolAccess;
 
 /// Public URL of this MCP server, used as the OAuth `resource` identifier
 /// (RFC 8707) and as the `resource` field in the protected-resource metadata
@@ -124,6 +125,8 @@ pub struct Config {
     /// Browser origins allowed to call `/mcp`. See
     /// [`crate::origin_allowlist`]; never empty.
     pub allowed_origins: Vec<String>,
+    /// Which tools are offered. See [`crate::tool_access`].
+    pub tool_access: ToolAccess,
 }
 
 impl Config {
@@ -160,6 +163,7 @@ impl Config {
             extra_from_addresses: Vec::new(),
             unowned_from_addresses: Vec::new(),
             allowed_origins,
+            tool_access: ToolAccess::default(),
         })
     }
 
@@ -185,6 +189,7 @@ impl Config {
             bind_addr,
         )?;
         cfg.metrics_bind_addr = metrics_bind_addr;
+        cfg.tool_access = ToolAccess::from_env()?;
         cfg.rate_limit_reads_per_min =
             parse_rate_limit(ENV_RATE_LIMIT_READS, DEFAULT_RATE_LIMIT_READS)?;
         cfg.rate_limit_writes_per_min =
@@ -674,5 +679,39 @@ mod tests {
             resolve_metrics_bind_addr(None, None).unwrap().to_string(),
             "127.0.0.1:9090"
         );
+    }
+
+    /// Every setting in the code is in the README table, and the other way round.
+    #[test]
+    fn the_readme_lists_every_setting() {
+        let sources = [
+            include_str!("config.rs"),
+            include_str!("main.rs"),
+            include_str!("oauth_redirect.rs"),
+            include_str!("origin_allowlist.rs"),
+            include_str!("tool_access.rs"),
+        ];
+        let mut in_code: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.split('"'))
+            .filter(|text| {
+                text.strip_prefix("JMAP_MCP_").is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                })
+            })
+            .collect();
+        in_code.sort_unstable();
+        in_code.dedup();
+        let mut in_readme: Vec<&str> = include_str!("../README.md")
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("| `")?
+                    .split_once('`')
+                    .map(|(name, _)| name)
+            })
+            .filter(|name| name.starts_with("JMAP_MCP_"))
+            .collect();
+        in_readme.sort_unstable();
+        assert_eq!(in_code, in_readme);
     }
 }

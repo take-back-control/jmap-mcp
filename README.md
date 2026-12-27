@@ -65,6 +65,10 @@ Message bodies, subjects, addresses, headers and attachment names come from
 senders and are treated as untrusted. Bodies are wrapped in
 `<email:message trust="external">` delimiters and suspicious content is flagged.
 
+Clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)
+show messages as a list and in full. The view is a
+static page without network access; other clients get the same result as text.
+
 More detail:
 
 - [Drafts: saving and replacing safely](docs/drafts.md)
@@ -139,6 +143,9 @@ addresses as well.
 | `JMAP_MCP_DCR_CLIENT_ID` | for OAuth clients | unset (`/register` off) | Pre-provisioned public Logto client returned by `/register` |
 | `JMAP_MCP_OAUTH_REDIRECT_URIS` | for OAuth clients | empty | Comma-separated client callback allowlist; exact match, except that loopback HTTP callbacks may use any port |
 | `JMAP_MCP_ALLOWED_ORIGINS` | no | public origin + `http://localhost`, `http://127.0.0.1`, `http://[::1]` | Comma-separated browser `Origin` allowlist for `/mcp` (scheme required, `null` allowed, no port = any port) |
+| `JMAP_MCP_READ_ONLY` | no | `false` | `true` offers only the tools that change nothing |
+| `JMAP_MCP_TOOLS` | no | all | Comma-separated tools to offer; `*` stands for any text, as in `list_*` |
+| `JMAP_MCP_DISABLED_TOOLS` | no | none | Comma-separated tools to switch off, also with `*`. Wins over the two settings above. A name that matches no tool stops startup |
 | `JMAP_MCP_BIND_ADDR` | no | `0.0.0.0:3000` | Public HTTP listener |
 | `JMAP_MCP_METRICS_BIND_ADDR` | no | `127.0.0.1:9090`, or `<POD_IP>:9090` | Prometheus listener; keep it internal |
 | `POD_IP` | no | — | Kubernetes pod IP (IPv4 or IPv6); used for the metrics listener when the variable above is unset |
@@ -153,6 +160,14 @@ addresses as well.
 | `JMAP_MCP_LOG_FORMAT` | no | compact | `json` for structured logs |
 | `RUST_LOG` | no | `jmap_mcp=info,tower_http=info,axum=info,rmcp=warn,rmcp::service=error` | Tracing filter |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | unset (off) | Enables OTLP trace export over gRPC, `http://` or `https://`. For `https://` the certificate must come from a public CA |
+
+A tool that is switched off is missing from the list and refused when called.
+
+To check your settings without starting the server:
+
+```sh
+docker run --rm --env-file .env ghcr.io/take-back-control/jmap-mcp:latest --check-config
+```
 
 Startup fails when a required value is missing or malformed.
 
