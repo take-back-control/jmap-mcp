@@ -402,7 +402,7 @@ fn refuse_unknown_mailbox(resps: &[(String, Value, String)]) -> Result<(), Error
     });
     if unknown {
         return Err(ErrorData::invalid_params(
-            "mailbox_id: not found; take it from list_mailboxes",
+            "no such mailbox; take the id from list_mailboxes",
             None,
         ));
     }

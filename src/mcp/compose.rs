@@ -60,6 +60,10 @@ pub struct SendWithAttachmentsParams {
     pub subject: String,
     /// Plain-text body.
     pub body_text: String,
+    /// `message_id` of the email this one answers (see `get_email_headers`), so that it joins
+    /// the conversation.
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
     /// Files to attach. Each is base64-decoded and uploaded as a JMAP blob.
     /// About 3 MB in total, because a whole request may be at most 4 MiB.
     #[schemars(length(min = 1))]
@@ -238,6 +242,7 @@ impl JmapMcpService {
                     None,
                 ));
             }
+            let in_reply_to = params.in_reply_to.as_deref().map(message_id).transpose()?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
                 .jmap
@@ -302,6 +307,9 @@ impl JmapMcpService {
             });
             if !cc_addrs.is_empty() {
                 email_obj["cc"] = Value::Array(cc_addrs);
+            }
+            if let Some(answered) = in_reply_to {
+                email_obj["inReplyTo"] = json!([answered]);
             }
 
             let (email_id, submission_id, recipients) = self
@@ -572,6 +580,7 @@ impl JmapMcpService {
                         "from",
                         "to",
                         "subject",
+                        "sentAt",
                         "textBody",
                         "bodyValues",
                         "attachments",
@@ -1007,7 +1016,7 @@ fn refuse_non_addresses(email: &Value) -> Result<(), ErrorData> {
     }
     Err(ErrorData::invalid_params(
         format!(
-            "not an email address: {}. Nothing was sent",
+            "not an email address: {}. Nothing was sent. Give each address alone, without a name",
             wrong.join(", ")
         ),
         None,
@@ -1069,8 +1078,12 @@ fn forward_body(parent: &Value, note: Option<&str>) -> (String, &'static str, &'
         .filter(|n| !n.is_empty())
         .map(|n| format!("{n}\n\n"))
         .unwrap_or_default();
+    // `2026-12-28T10:00:00+08:00`, in the sender's own offset.
+    let date = str_field(parent, "sentAt")
+        .map(|sent| format!("Date: {}\n", sent.replacen('T', " ", 1)))
+        .unwrap_or_default();
     let head = format!(
-        "{note}---------- Forwarded message ----------\nFrom: {}\nTo: {}\nSubject: {}\n\n",
+        "{note}---------- Forwarded message ----------\nFrom: {}\n{date}To: {}\nSubject: {}\n\n",
         addrs(parent, "from").join(", "),
         addrs(parent, "to").join(", "),
         str_field(parent, "subject").unwrap_or_default(),
@@ -1805,6 +1818,7 @@ mod tests {
             "from": [ { "name": "Alice", "email": "a@x.test" } ],
             "to": [ { "email": "b@x.test" } ],
             "subject": "Q&A",
+            "sentAt": "2026-12-28T10:00:00+08:00",
             "textBody": [
                 { "partId": "1", "type": "text/html" },
                 { "partId": "2", "type": "text/plain" }
@@ -1814,7 +1828,10 @@ mod tests {
         let (body, list, content_type) = forward_body(&parent, Some("see <below>"));
         assert_eq!((list, content_type), ("htmlBody", "text/html"));
         assert!(body.contains("see &lt;below&gt;"), "{body}");
-        assert!(body.contains("From: Alice &lt;a@x.test&gt;"), "{body}");
+        assert!(
+            body.contains("From: Alice &lt;a@x.test&gt;\nDate: 2026-12-28 10:00:00+08:00\nTo:"),
+            "{body}"
+        );
         assert!(body.contains("Subject: Q&amp;A"), "{body}");
         assert!(body.contains("<p>hi</p>"), "{body}");
         assert!(body.contains("a &lt; b"), "{body}");

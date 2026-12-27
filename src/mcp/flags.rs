@@ -318,11 +318,12 @@ impl JmapMcpService {
                 .map_err(map_jmap_err)?;
             let patch = json!({ "mailboxIds": { params.target_mailbox_id.clone(): true } });
             let (moved, failed) = self
-                .email_set_update(
+                .email_set_mailbox(
                     &token.header_value(),
                     &account_id,
                     &params.email_ids,
                     &patch,
+                    Some(&params.target_mailbox_id),
                 )
                 .await?;
             structured_result(&MoveResult {
@@ -382,11 +383,12 @@ impl JmapMcpService {
             let tgt = &params.target_mailbox_id;
             let patch = json!({ format!("mailboxIds/{tgt}"): true });
             let (copied, failed) = self
-                .email_set_update(
+                .email_set_mailbox(
                     &token.header_value(),
                     &account_id,
                     &params.email_ids,
                     &patch,
+                    Some(&params.target_mailbox_id),
                 )
                 .await?;
             structured_result(&CopyResult {
@@ -423,6 +425,20 @@ impl JmapMcpService {
         email_ids: &[String],
         patch: &Value,
     ) -> Result<(u32, BTreeMap<String, String>), ErrorData> {
+        self.email_set_mailbox(token, account_id, email_ids, patch, None)
+            .await
+    }
+
+    /// The same for a `patch` that names a mailbox: says when `mailbox_id`
+    /// does not exist, which the server reports as an invalid property.
+    async fn email_set_mailbox(
+        &self,
+        token: &str,
+        account_id: &str,
+        email_ids: &[String],
+        patch: &Value,
+        mailbox_id: Option<&str>,
+    ) -> Result<(u32, BTreeMap<String, String>), ErrorData> {
         if email_ids.is_empty() {
             return Err(ErrorData::invalid_params(
                 "email_ids: must not be empty",
@@ -438,14 +454,17 @@ impl JmapMcpService {
             .call(
                 token,
                 &[CAP_CORE, CAP_MAIL],
-                vec![(
+                std::iter::once((
                     "Email/set",
                     json!({ "accountId": account_id, "update": Value::Object(update) }),
                     "e",
-                )],
+                ))
+                .chain(mailbox_id.map(|id| super::mailbox_check(account_id, id)))
+                .collect(),
             )
             .await
             .map_err(map_jmap_err)?;
+        super::refuse_unknown_mailbox(&resps)?;
         set_outcome(&resps, "updated", "notUpdated")
     }
 }

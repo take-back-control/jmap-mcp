@@ -96,7 +96,8 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
 
-            let mut create = json!({ "name": params.name });
+            // Most mail apps show only subscribed folders.
+            let mut create = json!({ "name": params.name, "isSubscribed": true });
             if let Some(parent) = &params.parent_id {
                 create["parentId"] = Value::String(parent.clone());
             }
