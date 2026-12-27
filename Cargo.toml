@@ -55,6 +55,8 @@ rmcp = { version = "3.17", features = ["transport-streamable-http-server"] }
 futures = { version = "0.3", default-features = false }
 # Hex-encode token-hash cache keys + audit hashes.
 hex = "0.4"
+# Turns the offset of an out-of-office date into UTC. rmcp brings it anyway.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 # URL parsing for SSRF guard + download/upload template expansion.
 url = "2.5"
 

@@ -27,6 +27,7 @@ use tracing::{Instrument as _, Span, warn};
 use crate::audit::{self, outcome};
 use crate::audit_mailbox::AuditMailboxRegistry;
 use crate::auth::AccessToken;
+use crate::html_text::html_to_text;
 use crate::jmap_client::{CAP_CORE, CAP_MAIL, CAP_SUBMISSION, JmapClient, JmapError};
 use crate::logto_oidc::{AuthenticatedIdentity, LogtoValidationClient};
 use crate::missing::{short_errors, wrong_arguments};
@@ -802,10 +803,18 @@ fn extract_html_body(email: &Value) -> Option<String> {
 }
 
 /// Pull the plain-text body out of an `Email/get` object that was fetched
-/// with `fetchTextBodyValues`. Falls back to the first available bodyValue.
+/// with `fetchTextBodyValues`. An email without a text part lists its HTML
+/// there. Falls back to the first available bodyValue.
 fn extract_text_body(email: &Value) -> String {
-    let parts: Vec<&str> = body_parts(email, "textBody")
-        .filter_map(|(_, value)| value.get("value").and_then(Value::as_str))
+    let parts: Vec<String> = body_parts(email, "textBody")
+        .filter_map(|(is_html, value)| {
+            let text = value.get("value").and_then(Value::as_str)?;
+            Some(if is_html {
+                html_to_text(text)
+            } else {
+                text.to_owned()
+            })
+        })
         .collect();
     if !parts.is_empty() {
         return parts.join("\n");
@@ -820,6 +829,16 @@ fn extract_text_body(email: &Value) -> String {
         })
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Whether HTML that `extract_text_body` turned into text was suspicious before
+/// that: `<system>` disappears there like any other tag.
+fn converted_html_suspicious(email: &Value) -> bool {
+    external_texts_suspicious(
+        body_parts(email, "textBody")
+            .filter(|(is_html, _)| *is_html)
+            .filter_map(|(_, value)| value.get("value").and_then(Value::as_str)),
+    )
 }
 
 /// The parts of `textBody` or `htmlBody`, which are shown one after another
@@ -966,7 +985,7 @@ pub struct AttachmentSummary {
 pub struct ReadEmailResult {
     pub id: String,
     pub from: Vec<String>,
-    /// Where `reply_email` sends the answer. Empty when it goes to `from`.
+    /// Where `reply_email` sends the answer. Empty when the sender named no other address.
     pub reply_to: Vec<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -1074,6 +1093,8 @@ fn build_email_object(
 pub struct SendEmailResult {
     pub email_id: String,
     pub submission_id: String,
+    #[serde(flatten)]
+    pub recipients: compose::Recipients,
 }
 
 #[tool_router(router = core_router)]
@@ -1591,7 +1612,7 @@ impl JmapMcpService {
 
             let email_obj = build_email_object(&params, &drafts, &from.header())?;
 
-            let (email_id, submission_id) = self
+            let (email_id, submission_id, recipients) = self
                 .submit_email(
                     &token.header_value(),
                     &account_id,
@@ -1605,6 +1626,7 @@ impl JmapMcpService {
             structured_result(&SendEmailResult {
                 email_id,
                 submission_id,
+                recipients,
             })
         }
         .instrument(span.clone())

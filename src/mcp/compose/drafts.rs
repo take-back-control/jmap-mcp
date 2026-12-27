@@ -56,6 +56,10 @@ struct Snapshot {
     email: Value,
 }
 
+const STATE_CHANGED: &str = "The mailbox changed since `expected_state`. \
+    Nothing was written. Call `get_draft_version`: if the revision is still `expected_revision`, \
+    retry with the new state, unless an earlier update of this draft ended with retry_safe:false";
+
 fn invalid(message: &'static str) -> ErrorData {
     ErrorData::invalid_params(message, None)
 }
@@ -602,7 +606,7 @@ async fn create(
     let responses = match responses {
         Ok(r) => r,
         Err(JmapError::Method { error_type, .. }) if error_type == "stateMismatch" => {
-            return Err(invalid("Draft state conflict; no replacement created"));
+            return Err(invalid(STATE_CHANGED));
         }
         Err(error) => {
             return Err(staged(
@@ -700,12 +704,14 @@ pub(super) async fn replace(
         .await?
         .remove(0);
     draft_membership(&old.email, &drafts)?;
-    if old.state != params.expected_state
-        || revision(&account, &old.email)? != params.expected_revision
-    {
+    if revision(&account, &old.email)? != params.expected_revision {
         return Err(invalid(
-            "Draft state/revision conflict; no writes performed",
+            "The draft itself was changed, perhaps by a person. Nothing was written. Show the user \
+             the draft (`read_email`) and ask before replacing it",
         ));
+    }
+    if old.state != params.expected_state {
+        return Err(invalid(STATE_CHANGED));
     }
     owned(service, token, &account, &old.email, session_email).await?;
     let mut replacement = plain_content(&old.email)?;

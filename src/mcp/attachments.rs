@@ -130,6 +130,8 @@ pub struct SendEmailWithUrlAttachmentResult {
     pub submission_id: String,
     /// The JMAP blob id of the uploaded attachment.
     pub blob_id: String,
+    #[serde(flatten)]
+    pub recipients: super::compose::Recipients,
 }
 
 #[tool_router(router = attachments_router, vis = "pub(crate)")]
@@ -350,7 +352,7 @@ impl JmapMcpService {
                 } ]
             });
 
-            let (email_id, submission_id) = self
+            let (email_id, submission_id, recipients) = self
                 .submit_email(
                     &token.header_value(),
                     &account_id,
@@ -365,6 +367,7 @@ impl JmapMcpService {
                 email_id,
                 submission_id,
                 blob_id,
+                recipients,
             })
         }
         .instrument(span.clone())

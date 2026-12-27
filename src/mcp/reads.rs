@@ -132,8 +132,10 @@ pub struct ReadThreadParams {
 pub struct ThreadEmail {
     pub id: String,
     pub from: Vec<String>,
-    /// Where `reply_email` sends the answer. Empty when it goes to `from`.
+    /// Where `reply_email` sends the answer. Empty when the sender named no other address.
     pub reply_to: Vec<String>,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
     pub subject: Option<String>,
     pub received_at: Option<String>,
     /// Plain-text body, wrapped + sandboxed against prompt injection.
@@ -148,6 +150,8 @@ pub struct ThreadEmail {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ReadThreadResult {
     pub emails: Vec<ThreadEmail>,
+    /// All emails in the thread, also those not returned.
+    pub total: usize,
 }
 
 // ----- get_unread_summary -----
@@ -474,7 +478,7 @@ impl JmapMcpService {
     /// Read the newest emails in a thread (sandboxed bodies), newest-first.
     #[tool(
         description = "Read the newest emails in a thread (default 20, at most 50) by thread id, \
-                       with plain-text bodies. Each body is capped at 256 KiB; \
+                       with plain-text bodies; `total` counts all. Each body is capped at 256 KiB; \
                        `body_truncated` says when one was cut. `reply_to` is where \
                        `reply_email` sends the answer when it is not empty. \
                        SECURITY: each `body_text` wraps message text in \
@@ -539,7 +543,7 @@ impl JmapMcpService {
                         json!({
                             "accountId": account_id,
                             "ids": newest,
-                            "properties": ["from","replyTo","subject","receivedAt","textBody","bodyValues"],
+                            "properties": ["from","replyTo","to","cc","subject","receivedAt","textBody","bodyValues"],
                             "fetchTextBodyValues": true,
                             "maxBodyValueBytes": MAX_BODY_VALUE_BYTES
                         }),
@@ -568,6 +572,8 @@ impl JmapMcpService {
                     let cut_here = truncate_text_body(&mut raw_body);
                     let raw_from = addrs(e, "from");
                     let raw_reply_to = addrs(e, "replyTo");
+                    let raw_to = addrs(e, "to");
+                    let raw_cc = addrs(e, "cc");
                     let raw_subject = str_field(e, "subject");
                     let verdict = crate::content_sandbox::evaluate(
                         None,
@@ -579,6 +585,8 @@ impl JmapMcpService {
                         id,
                         from: sanitize_external_list(raw_from.clone()),
                         reply_to: sanitize_external_list(raw_reply_to.clone()),
+                        to: sanitize_external_list(raw_to.clone()),
+                        cc: sanitize_external_list(raw_cc.clone()),
                         subject: raw_subject.clone().map(|value| {
                             crate::content_sandbox::sanitize_external_text(&value)
                         }),
@@ -586,10 +594,13 @@ impl JmapMcpService {
                         body_text: verdict.wrapped,
                         body_truncated: cut_here || text_body_server_truncated(e),
                         suspicious: verdict.suspicious
+                            || converted_html_suspicious(e)
                             || external_texts_suspicious(
                                 raw_from
                                     .iter()
                                     .chain(&raw_reply_to)
+                                    .chain(&raw_to)
+                                    .chain(&raw_cc)
                                     .map(String::as_str)
                                     .chain(raw_subject.as_deref()),
                             ),
@@ -598,7 +609,7 @@ impl JmapMcpService {
                 })
                 .collect();
             let n = emails.len();
-            Ok::<_, ErrorData>((structured_result(&ReadThreadResult { emails }), n))
+            Ok::<_, ErrorData>((structured_result(&ReadThreadResult { emails, total: ids.len() }), n))
         }
         .instrument(span.clone())
         .await

@@ -626,6 +626,38 @@ async fn get_emails_reports_a_body_cut_by_the_server() {
     );
 }
 
+/// The start of a newsletter is often only styles, so the cap counts for the
+/// text, and only an HTML email that was cut is fetched again.
+#[tokio::test]
+async fn get_emails_caps_the_text_of_an_html_email_not_its_markup() {
+    let mut b = backend(3);
+    b.emails[0]["textBody"][0]["type"] = json!("text/html");
+    b.emails[0]["bodyValues"]["1"]["value"] = json!(format!(
+        "<style>{}</style><p>The one sentence</p>",
+        ".a{}".repeat(1000)
+    ));
+    b.emails[1]["bodyValues"]["1"]["value"] = json!("x".repeat(5000));
+    let stalwart = mock(b).await;
+    let out = call_tool(
+        harness_config(&stalwart.uri()),
+        "get_emails",
+        json!({ "ids": ["e-0000", "e-0001", "e-0002"], "max_body_bytes": 1024 }),
+    )
+    .await;
+    let emails = &ok(&out)["emails"];
+    assert_eq!(ids(emails), ["e-0000", "e-0001", "e-0002"]);
+    assert_eq!(emails[1]["body_truncated"], json!(true));
+    let body = emails[2]["body_text"].as_str().unwrap();
+    assert!(body.contains("\nThe one sentence\n"), "{body}");
+    assert_eq!(emails[2]["body_truncated"], json!(false));
+
+    let sent = requests(&stalwart).await;
+    assert_eq!(sent.len(), 2);
+    let args = &sent[1]["methodCalls"][0][1];
+    assert_eq!(args["ids"], json!(["e-0002"]));
+    assert_eq!(args["maxBodyValueBytes"], json!(262_144));
+}
+
 #[tokio::test]
 async fn get_emails_refuses_more_than_100_ids_before_the_backend_is_asked() {
     let stalwart = mock(backend(1)).await;

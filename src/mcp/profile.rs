@@ -40,10 +40,11 @@ pub struct SetVacationResponseParams {
     pub enabled: bool,
     /// Plain-text body of the auto-reply.
     pub message: String,
-    /// Optional ISO-8601 start date/time the auto-reply becomes active.
+    /// Start: a day (from 00:00 UTC) or a moment with its offset, such as
+    /// `2027-01-04T09:00:00+08:00`.
     #[serde(default, alias = "start_date")]
     pub from_date: Option<String>,
-    /// Optional ISO-8601 end date/time the auto-reply stops.
+    /// End, in the same forms. A day ends it at 00:00 UTC of that day.
     #[serde(default, alias = "end_date")]
     pub to_date: Option<String>,
 }
@@ -331,6 +332,25 @@ impl JmapMcpService {
         let span = make_tool_span("set_vacation_response", &user, None);
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Write)?;
+            let from_date = utc_date("from_date", params.from_date.as_deref())?;
+            let to_date = utc_date("to_date", params.to_date.as_deref())?;
+            if params.enabled {
+                if params.message.trim().is_empty() {
+                    return Err(ErrorData::invalid_params(
+                        "message must not be empty while the auto-reply is on",
+                        None,
+                    ));
+                }
+                // Both are in the same form, so the text sorts like the time.
+                if let (Some(from), Some(to)) = (&from_date, &to_date)
+                    && to <= from
+                {
+                    return Err(ErrorData::invalid_params(
+                        format!("to_date ({to}) must be after from_date ({from})"),
+                        None,
+                    ));
+                }
+            }
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
                 .jmap
@@ -345,8 +365,8 @@ impl JmapMcpService {
                 "subject": null,
                 "textBody": params.message,
                 "htmlBody": null,
-                "fromDate": params.from_date,
-                "toDate": params.to_date,
+                "fromDate": from_date,
+                "toDate": to_date,
             });
 
             let resps = self
@@ -394,8 +414,8 @@ impl JmapMcpService {
             structured_result(&SetVacationResponseResult {
                 enabled: params.enabled,
                 message: params.message,
-                from_date: params.from_date,
-                to_date: params.to_date,
+                from_date,
+                to_date,
             })
         }
         .instrument(span.clone())
@@ -562,6 +582,27 @@ impl JmapMcpService {
         );
         result
     }
+}
+
+/// A day or a moment with its offset, as the `UTCDate` that JMAP stores.
+/// Without an offset Stalwart would take a local time for UTC.
+fn utc_date(field: &str, value: Option<&str>) -> Result<Option<String>, ErrorData> {
+    let Some(value) = value else { return Ok(None) };
+    let moment = match value.len() {
+        10 => format!("{value}T00:00:00Z"),
+        _ => value.to_owned(),
+    };
+    let moment = chrono::DateTime::parse_from_rfc3339(&moment).map_err(|_| {
+        ErrorData::invalid_params(
+            format!(
+                "{field} must be a day such as 2027-01-04 or a moment with its offset such as \
+                 2027-01-04T09:00:00+08:00"
+            ),
+            None,
+        )
+    })?;
+    let utc = moment.to_utc().format("%Y-%m-%dT%H:%M:%SZ");
+    Ok(Some(utc.to_string()))
 }
 
 /// Extract the `scheme://host[:port]` origin from an absolute URL, dropping the

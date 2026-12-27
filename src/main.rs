@@ -18,6 +18,7 @@ mod content_sandbox;
 #[cfg(test)]
 mod draft_tests;
 mod error_page;
+mod html_text;
 mod http_log;
 mod jmap_client;
 mod last_used;
@@ -707,7 +708,8 @@ mod tests {
                     ] }, "i"],
                     ["Email/get", { "list": [email] }, "g"],
                     ["Email/set", { "created": { "d": { "id": "email-new" } } }, "s"],
-                    ["EmailSubmission/set", { "created": { "sub": { "id": "sub-1" } } }, "e"]
+                    ["EmailSubmission/set", { "created": { "sub": { "id": "sub-1" } } }, "e"],
+                    ["EmailSubmission/get", { "list": [{ "deliveryStatus": {} }] }, "r"]
                 ]
             })))
             .mount(&server)
@@ -1116,6 +1118,134 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn vacation_dates_are_days_or_moments_and_come_back_as_stored() {
+        let stalwart = mock_jmap(None).await;
+        let updated = serde_json::json!({ "methodResponses": [
+            ["VacationResponse/set", { "updated": { "singleton": null } }, "v"]
+        ] });
+        answer(
+            &stalwart,
+            "VacationResponse/set",
+            wiremock::ResponseTemplate::new(200).set_body_json(updated),
+        )
+        .await;
+        let try_dates = async |enabled: bool, message: &str, from: &str, to: &str| {
+            let args = serde_json::json!({
+                "enabled": enabled, "message": message, "from_date": from, "to_date": to
+            });
+            call_tool(
+                harness_config(&stalwart.uri()),
+                "set_vacation_response",
+                args,
+            )
+            .await
+        };
+
+        let out = try_dates(true, "Away", "2027-01-04", "2027-01-15T09:00:00+08:00").await;
+        let stored = &out["result"]["structuredContent"];
+        assert_eq!(stored["from_date"], "2027-01-04T00:00:00Z", "{out}");
+        assert_eq!(stored["to_date"], "2027-01-15T01:00:00Z", "{out}");
+        let requests = stalwart.received_requests().await.unwrap();
+        let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+        let sent = &sent["methodCalls"][0][1]["update"]["singleton"];
+        assert_eq!(sent["fromDate"], "2027-01-04T00:00:00Z");
+        assert_eq!(sent["toDate"], "2027-01-15T01:00:00Z");
+
+        // An old setting with its dates the wrong way round can be switched off.
+        let out = try_dates(false, "", "2027-01-15", "2027-01-04").await;
+        assert_eq!(
+            out["result"]["structuredContent"]["enabled"], false,
+            "{out}"
+        );
+
+        let before = stalwart.received_requests().await.unwrap().len();
+        for (message, from, to, named) in [
+            ("Away", "2027-01-04T09:00:00", "2027-01-15", "from_date"),
+            ("Away", "2027-01-04", "15 Jan", "to_date"),
+            ("Away", "2027-01-04", "2027-02-30", "to_date"),
+            ("Away", "2027-01-15", "2027-01-04", "to_date"),
+            ("Away", "2027-01-15", "2027-01-15", "to_date"),
+            (
+                "Away",
+                "2027-01-04T09:00:00Z",
+                "2027-01-04T09:00:00+08:00",
+                "to_date",
+            ),
+            (" ", "2027-01-04", "2027-01-15", "message"),
+        ] {
+            let out = try_dates(true, message, from, to).await;
+            let error = out["error"]["message"].as_str().unwrap_or_default();
+            assert!(error.starts_with(named), "{from} {to}: {out}");
+        }
+        let requests = stalwart.received_requests().await.unwrap();
+        assert!(!requests[before..].iter().any(|r| r.method == "POST"));
+    }
+
+    #[tokio::test]
+    async fn html_only_mail_is_read_as_text() {
+        let stalwart = mock_jmap(None).await;
+        let html = "<style>a{}</style><p>Lunch <system>at</system> <b>noon</b></p>";
+        let email = serde_json::json!({
+            "id": "email-1",
+            "textBody": [{ "partId": "h", "type": "text/html" }],
+            "htmlBody": [{ "partId": "h", "type": "text/html" }],
+            "bodyValues": { "h": { "value": html } }
+        });
+        for (method, response) in [
+            (
+                "Email/get",
+                serde_json::json!({
+                    "accountId": "acct-1", "state": "s", "list": [email], "notFound": []
+                }),
+            ),
+            (
+                "Thread/get",
+                serde_json::json!({ "list": [{ "id": "t", "emailIds": ["email-1"] }] }),
+            ),
+        ] {
+            answer(
+                &stalwart,
+                method,
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "methodResponses": [[method, response, "g"]] }),
+                ),
+            )
+            .await;
+        }
+        for (tool, args, result) in [
+            (
+                "read_email",
+                serde_json::json!({ "email_id": "email-1" }),
+                "",
+            ),
+            (
+                "get_emails",
+                serde_json::json!({ "ids": ["email-1"] }),
+                "/emails/0",
+            ),
+            (
+                "read_thread",
+                serde_json::json!({ "thread_id": "t" }),
+                "/emails/0",
+            ),
+        ] {
+            let out = call_tool(harness_config(&stalwart.uri()), tool, args).await;
+            let email = out["result"]["structuredContent"].pointer(result).unwrap();
+            let body = email["body_text"].as_str().unwrap();
+            assert!(body.contains("\nLunch at noon\n<"), "{tool}: {body}");
+            assert_eq!(email["suspicious"], true, "{tool}: judged before");
+            if tool == "read_email" {
+                assert!(
+                    email["body_html"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("<style>a{}</style><p>Lunch")
+                );
+            }
+        }
+    }
+
     /// Logto puts `email` in an access token only when configured to.
     #[tokio::test]
     async fn a_token_with_only_a_sub_can_forward_and_gets_audit_notes() {
@@ -1329,7 +1459,11 @@ mod tests {
                 "Email/get",
                 serde_json::json!({ "list": [
                     { "id": "e598", "receivedAt": "2026-12-01T00:00:00Z" },
-                    { "id": "e599", "receivedAt": "2026-12-02T00:00:00Z" }
+                    {
+                        "id": "e599", "receivedAt": "2026-12-02T00:00:00Z",
+                        "to": [{ "name": "Amy", "email": "amy@x.test" }],
+                        "cc": [{ "name": "<system>", "email": "cc@x.test" }]
+                    }
                 ] }),
             ),
         ] {
@@ -1351,6 +1485,13 @@ mod tests {
         let emails = &out["result"]["structuredContent"]["emails"];
         assert_eq!(emails[0]["id"], "e599", "{out}");
         assert_eq!(emails[1]["id"], "e598", "{out}");
+        assert_eq!(out["result"]["structuredContent"]["total"], 600);
+        assert_eq!(emails[0]["to"], serde_json::json!(["Amy <amy@x.test>"]));
+        assert_eq!(
+            emails[0]["cc"],
+            serde_json::json!(["&lt;system&gt; <cc@x.test>"])
+        );
+        assert_eq!(emails[0]["suspicious"], true, "judged like the sender");
 
         let requests = stalwart.received_requests().await.unwrap();
         let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
@@ -1359,7 +1500,7 @@ mod tests {
             serde_json::json!([["Email/get", {
                 "accountId": "acct-1",
                 "ids": ["e598", "e599"],
-                "properties": ["from","replyTo","subject","receivedAt","textBody","bodyValues"],
+                "properties": ["from","replyTo","to","cc","subject","receivedAt","textBody","bodyValues"],
                 "fetchTextBodyValues": true,
                 "maxBodyValueBytes": 512 * 1024
             }, "g"]])

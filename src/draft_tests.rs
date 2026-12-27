@@ -427,7 +427,12 @@ async fn human_edit_and_unrelated_state_change_both_refuse_before_writing() {
         } else {
             b.0.lock().unwrap().state += 1;
         }
-        failed(&replace(&s, &v).await);
+        let reply = replace(&s, &v).await;
+        failed(&reply);
+        let message = reply["error"]["message"].as_str().unwrap();
+        // Only the account state may be refreshed, never a changed revision.
+        assert_eq!(message.contains("get_draft_version"), !edit, "{message}");
+        assert_eq!(message.contains("read_email"), edit, "{message}");
         b.assert_no_writes();
     }
 }

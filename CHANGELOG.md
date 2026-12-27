@@ -8,10 +8,18 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 - An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
 - `list_recent_emails` returns `total`, the number of all emails in the mailbox.
+- `read_thread` returns `total`, the number of all emails in the thread, and `to` and `cc` of each email.
+- `set_vacation_response` takes a day (`2027-01-04`, from 00:00 UTC) or a moment with its offset, and returns the dates as stored, in UTC. A time without an offset is refused; before, it counted as UTC.
+- `update_draft` says whether the draft itself or only something else in the mailbox changed, and what to do.
 
 ### Fixed
 
 - `get_unread_summary` says that a mailbox does not exist. Before, it reported 0 unread emails.
+- Every tool that sends names the addresses the mail server refused, and why, in `refused`. Before, it reported success.
+- `reply_email` to an email of one's own goes to the people that email was sent to. Before, it went to oneself.
+- `read_email`, `read_thread` and `get_emails` return the text of an email that has only an HTML part. Before, `body_text` held the HTML.
+- `set_vacation_response` refuses an end that is not after the start, and an empty message while the auto-reply is on.
+- `send_email_with_attachments` refuses an empty list of attachments. Before, the email went out without one.
 
 ## [0.7.0] - 2026-12-28
 

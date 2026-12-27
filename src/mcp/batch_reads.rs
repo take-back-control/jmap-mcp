@@ -678,7 +678,7 @@ pub struct BatchEmail {
     pub thread_id: Option<String>,
     pub mailbox_ids: Vec<String>,
     pub from: Vec<String>,
-    /// Where `reply_email` sends the answer. Empty when it goes to `from`.
+    /// Where `reply_email` sends the answer. Empty when the sender named no other address.
     pub reply_to: Vec<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -824,19 +824,42 @@ fn batch_email(email: &Value, id: &str, max_body_bytes: u32) -> BatchEmail {
                 size: att.get("size").and_then(Value::as_u64),
             })
             .collect(),
-        suspicious: verdict.suspicious || envelope_suspicious,
+        suspicious: verdict.suspicious || converted_html_suspicious(email) || envelope_suspicious,
         untrusted_content: true,
     }
 }
 
+/// Emails whose HTML was cut before it became text. The start of a newsletter
+/// can be all styles, so these are fetched again with the largest cap.
+fn cut_html_ids(resps: &[(String, Value, String)], req: &GetRequest) -> Vec<String> {
+    if req.max_body_bytes == MAX_BATCH_BODY_BYTES {
+        return Vec::new();
+    }
+    let emails = resps.iter().filter_map(|(_, p, _)| p["list"].as_array());
+    emails
+        .flatten()
+        .filter(|email| {
+            body_parts(email, "textBody").any(|(is_html, value)| is_html && server_truncated(value))
+        })
+        .filter_map(|email| str_field(email, "id"))
+        .collect()
+}
+
+/// `whole_html` answers the second request, for the emails of `cut_html_ids`.
 fn get_emails_result(
     resps: &[(String, Value, String)],
+    whole_html: Option<&[(String, Value, String)]>,
     req: &GetRequest,
     account_id: &str,
 ) -> Result<GetEmailsResult, ErrorData> {
     let got = response_for(resps, "Email/get", "g")?;
     check_account(got, "Email/get", account_id)?;
-    let by_id = get_list_by_id(got)?;
+    let mut by_id = get_list_by_id(got)?;
+    if let Some(resps) = whole_html {
+        let got = response_for(resps, "Email/get", "g")?;
+        check_account(got, "Email/get", account_id)?;
+        by_id.extend(get_list_by_id(got)?);
+    }
     // An email nobody asked for is not extra help, it is a reply to a
     // different question.
     if let Some(stray) = by_id.keys().find(|id| !req.ids.contains(id)) {
@@ -960,7 +983,7 @@ impl JmapMcpService {
         result
     }
 
-    /// Fetch up to 100 whole messages in one JMAP request.
+    /// Fetch up to 100 whole messages in one or two JMAP requests.
     #[tool(
         description = "Read up to 100 emails by id in one call: headers, plain-text body \
                        (capped per message at `max_body_bytes`, default 32 KiB, \
@@ -1007,7 +1030,24 @@ impl JmapMcpService {
                 )
                 .await
                 .map_err(map_jmap_err)?;
-            let out = get_emails_result(&resps, &req, &account_id)?;
+            let ids = cut_html_ids(&resps, &req);
+            let whole_html = if ids.is_empty() {
+                None
+            } else {
+                let again = GetRequest {
+                    ids,
+                    max_body_bytes: MAX_BATCH_BODY_BYTES,
+                };
+                let args = get_emails_args(&account_id, &again);
+                let call = vec![("Email/get", args, "g")];
+                Some(
+                    self.jmap
+                        .call(&auth, &[CAP_CORE, CAP_MAIL], call)
+                        .await
+                        .map_err(map_jmap_err)?,
+                )
+            };
+            let out = get_emails_result(&resps, whole_html.as_deref(), &req, &account_id)?;
             let n = out.emails.len();
             Ok::<_, ErrorData>((structured_result(&out), n))
         }
