@@ -1,3 +1,6 @@
+/** The text without the marker that tells the model it comes from outside. */
+const bare = (text) => /^<email:message [^\n]*>\n([\s\S]*?)\n?<\/email:message>\s*$/.exec(text || "")?.[1] ?? text ?? "";
+const source = { open: (id) => callTool("read_email", { email_id: id }), read: (data) => data };
 const state = { list: [], single: false, total: null, open: null, bodies: new Map(), shown: 50 };
 const sender = (list) => { const first = list?.[0] || ""; return /^\s*"?([^"<]+?)"?\s*</.exec(first)?.[1] || first || "Unknown sender"; };
 const has = (mail, word) => (mail.keywords || []).includes(word);
@@ -10,8 +13,6 @@ function when(text, long) {
   if (day.format(date) === day.format(now)) return f({ timeStyle: "short" }).format(date);
   return f({ day: "numeric", month: "short", ...(now - date > 300 * 86400000 && { year: "numeric" }) }).format(date);
 }
-/** The text without the marker that tells the model it comes from outside. */
-const bare = (text) => /^<email:message [^\n]*>\n([\s\S]*?)\n?<\/email:message>\s*$/.exec(text || "")?.[1] ?? text ?? "";
 /** A search snippet or preview as one plain line. */
 const teaser = (text) => bare(text).replace(/<\/?mark>/g, "").replace(/&(lt|gt|amp|quot|#39);/g, (_, name) => ({ lt: "<", gt: ">", amp: "&", quot: '"', "#39": "'" })[name]).replace(/\s+/g, " ").trim();
 function body(text) {
@@ -30,13 +31,14 @@ function message(mail) {
     h("dl", { class: "addr" }, row("From", mail.from), row("Reply to", mail.reply_to), row("To", mail.to), row("Copy", mail.cc), h("dt", {}, "Date"), h("dd", {}, when(mail.received_at, true))),
     h("div", { class: "text" }, body(mail.body_text), !bare(mail.body_text).trim() && h("p", { class: "muted" }, "This message has no text.")),
     mail.body_truncated && h("p", { class: "muted" }, "The message is longer than shown here."),
+    !mail.attachments && mail.has_attachment && h("p", { class: "muted" }, "This message has attachments."),
     mail.attachments?.length > 0 && h("div", { class: "files", "aria-label": "Attachments" }, mail.attachments.map((a) => h("span", {}, (a.name || "Unnamed file") + (a.size ? ", " + size(a.size) : "")))));
 }
 async function toggle(mail) {
   if (state.open === mail.id) { state.open = null; return draw(mail.id); }
   state.open = mail.id; draw(mail.id);
   if (mail.body_text === undefined && !state.bodies.has(mail.id)) {
-    try { state.bodies.set(mail.id, await callTool("read_email", { email_id: mail.id })); }
+    try { state.bodies.set(mail.id, await source.open(mail.id)); }
     catch (error) { state.bodies.set(mail.id, { failed: error.message || "The message could not be opened." }); }
     if (state.open === mail.id) draw(mail.id);
   }
@@ -61,10 +63,11 @@ function draw(focus) {
 }
 start({
   name: "mail",
-  result: (data) => {
+  result: (answer) => {
+    const data = source.read(answer);
     state.list = data.emails || data.results || [data]; state.single = !data.emails && !data.results; state.total = data.total;
     const thread = state.list.length > 1 && state.list.every((m) => m.body_text !== undefined);
-    state.title = data.results ? "Search results" : thread ? state.list[0].subject || "Conversation" : "Messages";
+    state.title = data.title ? data.title : data.results ? "Search results" : thread ? state.list[0].subject || "Conversation" : "Messages";
     if (thread) state.open = state.list[state.list.length - 1].id;
     draw();
   },
