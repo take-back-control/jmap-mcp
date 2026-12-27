@@ -163,6 +163,7 @@ pub struct UpdateDraftResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DraftVersionParams {
+    /// Id of the draft, from `save_draft` or `list_recent_emails`.
     pub email_id: String,
 }
 

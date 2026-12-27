@@ -963,10 +963,13 @@ pub struct SendEmailParams {
     pub from: String,
     /// Recipient email addresses.
     pub to: Vec<String>,
+    /// Addresses that get a copy.
     #[serde(default)]
     pub cc: Vec<String>,
+    /// Addresses that get a copy the others do not see.
     #[serde(default)]
     pub bcc: Vec<String>,
+    /// Subject line.
     pub subject: String,
     /// Plain-text body. Always required, including when `body_html` is given:
     /// it is what a client that will not render HTML shows.
