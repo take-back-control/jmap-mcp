@@ -592,7 +592,7 @@ fn utc_date(field: &str, value: Option<&str>) -> Result<Option<String>, ErrorDat
         10 => format!("{value}T00:00:00Z"),
         _ => value.to_owned(),
     };
-    let moment = chrono::DateTime::parse_from_rfc3339(&moment).map_err(|_| {
+    let moment: jiff::Timestamp = moment.parse().map_err(|_| {
         ErrorData::invalid_params(
             format!(
                 "{field} must be a day such as 2027-01-04 or a moment with its offset such as \
@@ -601,8 +601,7 @@ fn utc_date(field: &str, value: Option<&str>) -> Result<Option<String>, ErrorDat
             None,
         )
     })?;
-    let utc = moment.to_utc().format("%Y-%m-%dT%H:%M:%SZ");
-    Ok(Some(utc.to_string()))
+    Ok(Some(moment.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()))
 }
 
 /// Extract the `scheme://host[:port]` origin from an absolute URL, dropping the
