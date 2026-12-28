@@ -78,11 +78,11 @@ fn attention(stage: &'static str, original: Option<&str>, replacement: Option<&s
 fn classified(error: JmapError) -> ErrorData {
     let (class, status) = match &error {
         JmapError::Unauthorized => ("auth", None),
-        JmapError::Http(_) => ("transport", None),
+        JmapError::Http(_) | JmapError::NoHttps => ("transport", None),
         JmapError::Upstream { status } => ("upstream", Some(*status)),
         JmapError::Method { .. } => ("method", None),
         JmapError::Parse(_) | JmapError::WebPage => ("parse", None),
-        JmapError::TooLarge => ("size", None),
+        JmapError::TooLarge | JmapError::AnswerTooLarge => ("size", None),
     };
     tracing::warn!(
         error_class = class,

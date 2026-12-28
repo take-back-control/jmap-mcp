@@ -42,6 +42,8 @@ The supported production model assumes:
 - Logto signs tokens with an allowlisted asymmetric algorithm;
 - the token audience contains the configured jmap-mcp origin;
 - Stalwart independently validates the same token and maps it to one account;
+- the addresses in Stalwart's session document are its own: the token is sent there, though never
+  without HTTPS when `JMAP_MCP_STALWART_JMAP_BASE_URL` has it;
 - `/metrics` is reachable only from internal monitoring;
 - `JMAP_MCP_OAUTH_REDIRECT_URIS` contains only exact trusted client callbacks;
 - operators understand the audit metadata described in `README.md`.

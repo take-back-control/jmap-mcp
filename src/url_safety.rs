@@ -72,6 +72,8 @@ pub fn is_private_or_local_ip(ip: IpAddr) -> bool {
                         || s == 0x2002
                         // 2001:db8::/32 (documentation)
                         || s == 0x2001 && s1 == 0x0db8
+                        // 64:ff9b:1::/48 (NAT64 with a prefix of the network's own)
+                        || v6.segments()[..3] == [0x64, 0xff9b, 1]
                         // 64:ff9b::/96 (NAT64): check the embedded IPv4, which
                         // is public for ordinary hosts on a DNS64 network.
                         || v6.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
@@ -105,10 +107,9 @@ pub async fn resolve_public_host(host: &str, port: u16) -> Result<Vec<SocketAddr
     }
     for sa in &addrs {
         if is_private_or_local_ip(sa.ip()) {
-            anyhow::bail!(
-                "refusing to fetch from {host} (resolves to non-public IP {})",
-                sa.ip()
-            );
+            // Only the log says which: the caller may be nobody of this network.
+            tracing::debug!(ip = %sa.ip(), "address to fetch from is not public");
+            anyhow::bail!("refusing to fetch from {host} (its address is not public)");
         }
     }
     Ok(addrs)

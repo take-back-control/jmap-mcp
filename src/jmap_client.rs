@@ -27,6 +27,9 @@ pub const CAP_SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 #[allow(unknown_lints, clippy::duration_suboptimal_units)]
 const SESSION_TTL: Duration = Duration::from_secs(3600);
 const SESSION_CAP: usize = 256;
+/// Most bytes of one answer. The size of a message is up to its sender, and
+/// parsing takes about three times the memory of the answer.
+const MAX_ANSWER_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum JmapError {
@@ -49,6 +52,10 @@ pub enum JmapError {
     Parse(String),
     #[error("attachment exceeds the configured size cap")]
     TooLarge,
+    #[error("the mail server's answer is too large; ask for fewer messages at once")]
+    AnswerTooLarge,
+    #[error("the mail server names an address without HTTPS, so the sign-in is not sent there")]
+    NoHttps,
 }
 
 impl JmapError {
@@ -112,6 +119,8 @@ pub struct BlobUploadResponse {
 pub struct JmapClient {
     http: reqwest::Client,
     discovery_url: String,
+    /// Stalwart itself has HTTPS, so the addresses it names must, too.
+    https_only_addresses: bool,
     sessions: Arc<RwLock<HashMap<[u8; 32], CachedSession>>>,
 }
 
@@ -155,6 +164,7 @@ impl JmapClient {
         let http = builder.build().context("build reqwest client")?;
         Ok(Self {
             http,
+            https_only_addresses: !is_plain_http(&discovery_url),
             discovery_url,
             sessions: Arc::new(RwLock::new(HashMap::new())),
         })
@@ -197,8 +207,12 @@ impl JmapClient {
         if crate::upstream::is_web_page(resp.headers()) {
             return Err(JmapError::WebPage);
         }
-        let session: JmapSession = serde_json::from_slice(&resp.bytes().await?)
+        let session: JmapSession = serde_json::from_slice(&read_answer(resp).await?)
             .map_err(|e| JmapError::Parse(format!("session resource: {e}")))?;
+        let addresses = [&session.api_url, &session.download_url, &session.upload_url];
+        if self.https_only_addresses && addresses.into_iter().any(|url| is_plain_http(url)) {
+            return Err(JmapError::NoHttps);
+        }
         self.session_insert(key, &session);
         Ok(session)
     }
@@ -256,7 +270,7 @@ impl JmapClient {
         if crate::upstream::is_web_page(resp.headers()) {
             return Err(JmapError::WebPage);
         }
-        let envelope: Value = serde_json::from_slice(&resp.bytes().await?)
+        let envelope: Value = serde_json::from_slice(&read_answer(resp).await?)
             .map_err(|e| JmapError::Parse(format!("method response envelope: {e}")))?;
         let responses = envelope
             .get("methodResponses")
@@ -338,16 +352,9 @@ impl JmapClient {
         {
             return Err(JmapError::WebPage);
         }
-        if let Some(len) = resp.content_length()
-            && len > max_bytes
-        {
-            return Err(JmapError::TooLarge);
-        }
-        let bytes = resp.bytes().await?;
-        if bytes.len() as u64 > max_bytes {
-            return Err(JmapError::TooLarge);
-        }
-        Ok(bytes.to_vec())
+        read_limited(resp, max_bytes)
+            .await?
+            .ok_or(JmapError::TooLarge)
     }
 
     /// Upload raw bytes to the session's `uploadUrl` template, returning the
@@ -384,7 +391,7 @@ impl JmapClient {
         if crate::upstream::is_web_page(resp.headers()) {
             return Err(JmapError::WebPage);
         }
-        serde_json::from_slice(&resp.bytes().await?)
+        serde_json::from_slice(&read_answer(resp).await?)
             .map_err(|e| JmapError::Parse(format!("blob upload response: {e}")))
     }
 
@@ -487,6 +494,35 @@ pub fn log_set_failures(method: &str, payload: &Value) {
             );
         }
     }
+}
+
+fn is_plain_http(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http:"))
+}
+
+/// The body, or `None` as soon as it is larger than `max_bytes`.
+async fn read_limited(
+    mut response: reqwest::Response,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, reqwest::Error> {
+    if response.content_length().is_some_and(|len| len > max_bytes) {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if (body.len() + chunk.len()) as u64 > max_bytes {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
+async fn read_answer(response: reqwest::Response) -> Result<Vec<u8>, JmapError> {
+    read_limited(response, MAX_ANSWER_BYTES)
+        .await?
+        .ok_or(JmapError::AnswerTooLarge)
 }
 
 #[cfg(test)]
@@ -629,6 +665,61 @@ mod tests {
             client.account_id("Bearer live-token").await.unwrap(),
             "acct-1".to_owned()
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_read_only_up_to_the_cap() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/jmap"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiUrl": format!("{}/api", server.uri()),
+                "downloadUrl": "", "uploadUrl": "",
+                "primaryAccounts": { CAP_MAIL: "acct-1" }
+            })))
+            .mount(&server)
+            .await;
+        let size = usize::try_from(MAX_ANSWER_BYTES).unwrap() + 1;
+        Mock::given(method("POST"))
+            .and(path("/api"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b' '; size]))
+            .mount(&server)
+            .await;
+        let client = JmapClient::new(&server.uri(), None).unwrap();
+        let error = client.call("Bearer t", &[], vec![]).await.unwrap_err();
+        assert!(matches!(error, JmapError::AnswerTooLarge), "{error:?}");
+
+        // Without a length in the header, too.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n0123456789")
+                .await;
+        });
+        let response = reqwest::get(url).await.unwrap();
+        assert_eq!(read_limited(response, 9).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_token_is_not_sent_to_an_address_without_https() {
+        let server = MockServer::start().await;
+        let mut body = session_body();
+        body["uploadUrl"] = json!("HTTP://mail.example.test/upload");
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        // A server without HTTPS itself may name such addresses.
+        let mut client = JmapClient::new(&server.uri(), None).unwrap();
+        assert!(client.session_for("Bearer a").await.is_ok());
+        // As for a server with HTTPS, which the mock cannot be.
+        client.https_only_addresses = true;
+        let error = client.session_for("Bearer b").await.unwrap_err();
+        assert!(matches!(error, JmapError::NoHttps), "{error:?}");
+        assert!(!client.has_cached_session("Bearer b"));
     }
 
     /// Second call is served from cache — one upstream request only.
