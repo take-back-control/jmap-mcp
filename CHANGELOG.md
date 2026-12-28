@@ -13,6 +13,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
 - `forward_email` gives the date of the original, when it has a valid one.
 - `send_email_with_attachments` takes `in_reply_to`, so an answer can carry a file.
+- The texts in one answer of `read_thread` and `get_emails` have at most 256 KiB together; only the longest are cut, and `read_email` reads more of one. Before, a conversation with 20 long messages made an answer of 2.5 MB.
 - `list_emails_since` and `query_email_ids` take a day such as `2026-12-27`, as `search_emails` does.
 
 ### Fixed

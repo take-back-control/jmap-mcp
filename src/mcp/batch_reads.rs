@@ -670,7 +670,8 @@ pub struct GetEmailsParams {
     pub ids: Vec<String>,
     /// Per-message cap on the plain-text body, in bytes. Defaults to 32768;
     /// values outside 1024..=262144 are rejected. A cut body has
-    /// `body_truncated: true`; `read_email` returns up to 256 KiB of one.
+    /// `body_truncated: true`; `read_email` returns up to 256 KiB of one. All
+    /// bodies together have at most 256 KiB, for which the longest are cut.
     #[schemars(range(min = 1024, max = 262_144))]
     pub max_body_bytes: Option<u32>,
 }
@@ -690,7 +691,7 @@ pub struct BatchEmail {
     pub keywords: Vec<String>,
     /// Plain-text body, wrapped + sandboxed against prompt injection.
     pub body_text: String,
-    /// The body was cut at `max_body_bytes`, by the server or here.
+    /// The body was cut, at `max_body_bytes` or so that all of them fit.
     pub body_truncated: bool,
     pub attachments: Vec<AttachmentSummary>,
     /// Body, envelope, attachment names or types matched injection heuristics.
@@ -772,11 +773,11 @@ fn get_emails_args(account_id: &str, req: &GetRequest) -> Value {
 }
 
 /// One whole message, judged and sanitised the way `read_email` does it.
-fn batch_email(email: &Value, id: &str, max_body_bytes: u32) -> BatchEmail {
+fn batch_email(email: &Value, id: &str, max_body_bytes: usize) -> BatchEmail {
     let mut raw_body = extract_text_body(email);
     // The server should already have capped it; this holds even if it did
     // not, and never cuts inside a UTF-8 character.
-    let cut_here = truncate_at_char_boundary(&mut raw_body, max_body_bytes as usize);
+    let cut_here = truncate_at_char_boundary(&mut raw_body, max_body_bytes);
     let raw_from = addrs(email, "from");
     let raw_reply_to = addrs(email, "replyTo");
     let raw_to = addrs(email, "to");
@@ -874,11 +875,14 @@ fn get_emails_result(
             ),
         ));
     }
+    let found = req.ids.iter().filter_map(|id| by_id.get(id));
+    let lengths = found.map(|email| extract_text_body(email).len());
+    let cap = super::shared_cap(lengths, req.max_body_bytes as usize);
     let mut emails = Vec::with_capacity(by_id.len());
     let mut not_found = Vec::new();
     for id in &req.ids {
         match by_id.get(id) {
-            Some(email) => emails.push(batch_email(email, id, req.max_body_bytes)),
+            Some(email) => emails.push(batch_email(email, id, cap)),
             None => not_found.push(id.clone()),
         }
     }
@@ -989,7 +993,7 @@ impl JmapMcpService {
     /// Fetch up to 100 whole messages in one or two JMAP requests.
     #[tool(
         description = "Read up to 100 emails by id in one call: headers, plain-text body \
-                       (capped per message at `max_body_bytes`, default 32 KiB, \
+                       (capped per message at `max_body_bytes`, default 32 KiB, and at 256 KiB for all together; \
                        `body_truncated` says when it was cut) and attachment metadata. \
                        `reply_to` is where `reply_email` sends the answer when it is not \
                        empty; it can differ from `from`. No \

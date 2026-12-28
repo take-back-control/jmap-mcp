@@ -757,6 +757,23 @@ fn external_value_suspicious(value: &Value) -> bool {
     }
 }
 
+/// The cap, at most `cap`, with which texts of these lengths have at most
+/// `MAX_TEXT_BODY_BYTES` together: a conversation of 50 long messages would
+/// otherwise make an answer of 25 MB. Only the longest texts are cut.
+fn shared_cap(lengths: impl Iterator<Item = usize>, cap: usize) -> usize {
+    let mut lengths: Vec<usize> = lengths.map(|length| length.min(cap)).collect();
+    lengths.sort_unstable();
+    let mut left = MAX_TEXT_BODY_BYTES;
+    for (done, length) in lengths.iter().enumerate() {
+        let share = left / (lengths.len() - done);
+        if *length > share {
+            return share;
+        }
+        left -= length;
+    }
+    cap
+}
+
 /// Cap an untrusted email body at `MAX_TEXT_BODY_BYTES`, backing off to the
 /// nearest lower UTF-8 char boundary. `String::truncate` panics if the cut
 /// index lands inside a multi-byte character; with release `panic = "abort"`
@@ -2896,6 +2913,16 @@ mod tests {
         // Backed off below the split char; result is valid UTF-8 (no panic).
         assert_eq!(body.len(), MAX_TEXT_BODY_BYTES - 1);
         assert!(body.bytes().all(|b| b == b'a'));
+    }
+
+    #[test]
+    fn texts_share_the_limit_and_only_long_ones_are_cut() {
+        let cap = |lengths: &[usize]| shared_cap(lengths.iter().copied(), MAX_TEXT_BODY_BYTES);
+        assert_eq!(cap(&[]), MAX_TEXT_BODY_BYTES);
+        assert_eq!(cap(&[1000, 2000]), MAX_TEXT_BODY_BYTES);
+        assert_eq!(cap(&[MAX_TEXT_BODY_BYTES * 2]), MAX_TEXT_BODY_BYTES);
+        let shared = cap(&[MAX_TEXT_BODY_BYTES, 1000, MAX_TEXT_BODY_BYTES]);
+        assert_eq!(shared, (MAX_TEXT_BODY_BYTES - 1000) / 2);
     }
 
     #[test]

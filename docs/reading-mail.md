@@ -48,7 +48,7 @@ returned as an error, never as a fallback.
 | argument | required | meaning |
 | --- | --- | --- |
 | `ids` | yes | 1–100 Email ids; duplicates are fetched once |
-| `max_body_bytes` | no | per-message text cap, `1024`–`262144` (default `32768`) |
+| `max_body_bytes` | no | per-message text cap, `1024`–`262144` (default `32768`); all together have at most 256 KiB |
 
 It returns, per message, the envelope (with `reply_to`, where
 `reply_email` would send the answer), `mailbox_ids`, `keywords`,
