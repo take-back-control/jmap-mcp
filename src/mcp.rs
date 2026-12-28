@@ -619,7 +619,8 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
         // The answer got lost, so nobody knows whether the server did the work.
         ref lost if lost.is_unconfirmed() => ErrorData::internal_error(
             format!(
-                "{e}. If this call changes something, check whether it did before you repeat it"
+                "{}. If this call changes something, check whether it did before you repeat it",
+                e.to_string().replace(crate::upstream::AGAIN, "")
             ),
             None,
         ),

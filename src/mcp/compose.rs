@@ -1293,7 +1293,10 @@ fn map_submit_err(e: JmapError) -> ErrorData {
         return map_jmap_err(e);
     }
     ErrorData::internal_error(
-        format!("the email may have been sent, check Sent and Drafts before retrying: {e}"),
+        format!(
+            "the email may have been sent, check Sent and Drafts before retrying: {}",
+            e.to_string().replace(crate::upstream::AGAIN, "")
+        ),
         Some(json!({ "retry_safe": false })),
     )
 }
@@ -1463,6 +1466,7 @@ mod tests {
         ] {
             let error = send(template).await;
             assert_eq!(error["data"]["retry_safe"], false, "{error}");
+            assert!(!error.to_string().contains("try again"), "{error}");
             assert!(error["message"].as_str().unwrap().contains("check Sent"));
         }
 
