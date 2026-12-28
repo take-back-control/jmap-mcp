@@ -707,6 +707,7 @@ impl JmapMcpService {
         description = "Replace an owned plain-text draft using required expected_state and expected_revision. \
                        Refuses stale, sent, moved, HTML, attachment or unsupported-header drafts. \
                        Returns a NEW email_id; after verified readback, retains the old draft in Trash. \
+                       A new text replaces the whole old one: where a read said `body_truncated`, read the rest with `read_email` first. \
                        Never sends. retry_safe:false permanently consumes that generation: record any replacement_email_id, \
                        reconcile manually, and never refresh its state to retry. \
                        Ownership does not prove an agent authored the draft. Serialize all updates per draft generation.",
