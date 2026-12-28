@@ -366,7 +366,7 @@ fn get_list_by_id(payload: &Value) -> Result<HashMap<String, Value>, ErrorData> 
     Ok(by_id)
 }
 
-fn mailbox_ids_of(email: &Value) -> Vec<String> {
+pub(super) fn mailbox_ids_of(email: &Value) -> Vec<String> {
     let mut ids: Vec<String> = email
         .get("mailboxIds")
         .and_then(Value::as_object)

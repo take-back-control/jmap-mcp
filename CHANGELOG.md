@@ -16,6 +16,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `send_email_with_attachments` takes `in_reply_to`, so an answer can carry a file.
 - The texts in one answer of `read_thread` and `get_emails` have at most 256 KiB together; only the longest are cut, and `read_email` reads more of one. Before, a conversation with 20 long messages made an answer of 2.5 MB.
 - `list_emails_since` and `query_email_ids` take a day such as `2026-12-27`, as `search_emails` does.
+- `search_emails` names the mailboxes of each email in `mailboxes`, so a deleted draft can be told from the current one.
+- A day as `to_date` of `set_vacation_response` is the last day of the absence. Before, the reply stopped when that day began.
 
 ### Fixed
 

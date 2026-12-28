@@ -44,7 +44,8 @@ pub struct SetVacationResponseParams {
     /// `2027-01-04T09:00:00+08:00`.
     #[serde(default, alias = "start_date")]
     pub from_date: Option<String>,
-    /// End, in the same forms. A day ends it at 00:00 UTC of that day.
+    /// End, in the same forms. A day is the last day of the absence: the reply
+    /// stops at 00:00 UTC after it.
     #[serde(default, alias = "end_date")]
     pub to_date: Option<String>,
 }
@@ -331,8 +332,8 @@ impl JmapMcpService {
         let span = make_tool_span("set_vacation_response", &user, None);
         let mut result = async {
             self.rate_limit_check(&ctx, Category::Write)?;
-            let from_date = utc_date("from_date", params.from_date.as_deref())?;
-            let to_date = utc_date("to_date", params.to_date.as_deref())?;
+            let from_date = utc_date("from_date", params.from_date.as_deref(), false)?;
+            let to_date = utc_date("to_date", params.to_date.as_deref(), true)?;
             if params.enabled {
                 if params.message.trim().is_empty() {
                     return Err(ErrorData::invalid_params(
@@ -585,7 +586,12 @@ impl JmapMcpService {
 
 /// A day or a moment with its offset, as the `UTCDate` that JMAP stores.
 /// Without an offset Stalwart would take a local time for UTC.
-fn utc_date(field: &str, value: Option<&str>) -> Result<Option<String>, ErrorData> {
+/// With `whole_day` a day means its end.
+fn utc_date(
+    field: &str,
+    value: Option<&str>,
+    whole_day: bool,
+) -> Result<Option<String>, ErrorData> {
     let Some(value) = value else { return Ok(None) };
     let moment = match value.len() {
         10 => format!("{value}T00:00:00Z"),
@@ -600,6 +606,13 @@ fn utc_date(field: &str, value: Option<&str>) -> Result<Option<String>, ErrorDat
             None,
         )
     })?;
+    let moment = if whole_day && value.len() == 10 {
+        moment
+            .checked_add(jiff::SignedDuration::from_hours(24))
+            .unwrap_or(moment)
+    } else {
+        moment
+    };
     Ok(Some(moment.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()))
 }
 

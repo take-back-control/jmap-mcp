@@ -230,8 +230,8 @@ impl wiremock::Respond for MailBackend {
                 "Email/query" => self.email_query(args),
                 "Email/changes" => self.email_changes(args),
                 "Mailbox/get" => Ok(json!({ "list": [
-                    { "id": "mb-archive", "role": "archive" },
-                    { "id": "mb-inbox", "role": "inbox" },
+                    { "id": "mb-archive", "role": "archive", "name": "Archive" },
+                    { "id": "mb-inbox", "role": "inbox", "name": "Inbox" },
                 ], "notFound": args["ids"].as_array().into_iter().flatten()
                     .filter(|id| !matches!(id.as_str(), Some("mb-archive" | "mb-inbox")))
                     .collect::<Vec<_>>() })),
@@ -718,7 +718,13 @@ async fn a_search_needs_no_text_and_combines_its_conditions() {
         ),
     ] {
         let out = call_tool(harness_config(&server.uri()), "search_emails", args.clone()).await;
-        assert_eq!(ids(&ok(&out)["results"]), expected, "{args}");
+        let results = &ok(&out)["results"];
+        assert_eq!(ids(results), expected, "{args}");
+        for hit in results.as_array().unwrap() {
+            let archived = hit["id"] == "e-0003";
+            let name = if archived { "Archive" } else { "Inbox" };
+            assert_eq!(hit["mailboxes"], json!([name]), "{hit}");
+        }
     }
     // None of them has a passage to show, so none was asked for.
     let asked = requests(&server).await;

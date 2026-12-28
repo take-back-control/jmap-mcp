@@ -1197,6 +1197,12 @@ mod tests {
         assert_eq!(sent["fromDate"], "2027-01-04T00:00:00Z");
         assert_eq!(sent["toDate"], "2027-01-15T01:00:00Z");
 
+        // The last day counts, also when it is the only one.
+        let out = try_dates(true, "Away", "2027-01-15", "2027-01-15").await;
+        let stored = &out["result"]["structuredContent"];
+        assert_eq!(stored["from_date"], "2027-01-15T00:00:00Z", "{out}");
+        assert_eq!(stored["to_date"], "2027-01-16T00:00:00Z", "{out}");
+
         // An old setting with its dates the wrong way round can be switched off.
         let out = try_dates(false, "", "2027-01-15", "2027-01-04").await;
         assert_eq!(
@@ -1210,7 +1216,6 @@ mod tests {
             ("Away", "2027-01-04", "15 Jan", "to_date"),
             ("Away", "2027-01-04", "2027-02-30", "to_date"),
             ("Away", "2027-01-15", "2027-01-04", "to_date"),
-            ("Away", "2027-01-15", "2027-01-15", "to_date"),
             (
                 "Away",
                 "2027-01-04T09:00:00Z",

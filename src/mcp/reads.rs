@@ -94,6 +94,8 @@ pub struct SearchEmailHit {
     pub from: Vec<String>,
     pub subject: Option<String>,
     pub received_at: Option<String>,
+    /// Names of the mailboxes that hold the email. A deleted one is in the trash.
+    pub mailboxes: Vec<String>,
     /// Sandboxed search snippet, when the server returned one.
     pub snippet: Option<String>,
     pub untrusted_content: bool,
@@ -373,9 +375,16 @@ impl JmapMcpService {
                             json!({
                                 "accountId": account_id,
                                 "#ids": { "resultOf": "q", "name": "Email/query", "path": "/ids" },
-                                "properties": ["from","subject","receivedAt","keywords","threadId"]
+                                "properties": ["from","subject","receivedAt","keywords","threadId","mailboxIds"]
                             }),
                             "g",
+                        ),
+                        (
+                            "Mailbox/get",
+                            json!({
+                                "accountId": account_id, "ids": null, "properties": ["name"]
+                            }),
+                            "names",
                         ),
                     ]
                     .into_iter()
@@ -391,6 +400,14 @@ impl JmapMcpService {
                 .find(|(n, _, _)| n == "Email/query")
                 .and_then(|(_, p, _)| p.get("total").and_then(Value::as_u64))
                 .unwrap_or(0);
+            let mailbox_names: std::collections::HashMap<String, String> = resps
+                .iter()
+                .find(|(name, _, call)| name == "Mailbox/get" && call == "names")
+                .and_then(|(_, answer, _)| answer.get("list")?.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|mailbox| Some((str_field(mailbox, "id")?, str_field(mailbox, "name")?)))
+                .collect();
             let list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
@@ -412,10 +429,11 @@ impl JmapMcpService {
                     let id = str_field(e, "id").unwrap_or_default();
                     let raw_from = addrs(e, "from");
                     let raw_subject = str_field(e, "subject");
+                    let mailbox_ids = super::batch_reads::mailbox_ids_of(e);
                     let snippet_verdict =
                         snippets.get(&id).filter(|raw| !raw.is_empty()).map(|raw| {
                             crate::content_sandbox::evaluate(
-                                params.mailbox_id.as_deref(),
+                                mailbox_ids.first().map(String::as_str),
                                 raw_from.first().map(String::as_str),
                                 Some(&id),
                                 raw,
@@ -438,6 +456,10 @@ impl JmapMcpService {
                         subject: raw_subject
                             .map(|value| crate::content_sandbox::sanitize_external_text(&value)),
                         received_at: str_field(e, "receivedAt"),
+                        mailboxes: mailbox_ids
+                            .iter()
+                            .map(|id| mailbox_names.get(id).unwrap_or(id).clone())
+                            .collect(),
                         snippet: snippet_verdict.map(|verdict| verdict.wrapped),
                         untrusted_content: true,
                         suspicious,
