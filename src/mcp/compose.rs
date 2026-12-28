@@ -944,7 +944,8 @@ impl JmapMcpService {
         let unknown = || {
             ErrorData::invalid_params(
                 "in_reply_to: no email has this id. Nothing was sent or saved. Give the `id` of \
-                 the email to answer, or its `message_id` from get_email_headers",
+                 the email to answer, or its `message_id` from get_email_headers (one without @ \
+                 goes in angle brackets: <…>)",
                 None,
             )
         };
