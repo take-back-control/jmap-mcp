@@ -17,6 +17,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- A message with thousands of recipients shows the first 200 and how many more there are, and when the mail server cannot answer for so many large messages at once, the error says to ask for fewer.
 - **Security:** answers of the mail server are read up to 32 MiB, or about 200,000 addresses, and two large ones at a time. The size of a thread is up to those who write to you, and a very large one could end the server for everybody.
 - **Security:** the sign-in is no longer sent to an address without HTTPS that the mail server names when its own has HTTPS, a refused attachment address no longer reveals which internal IP it has, and `64:ff9b:1::/48` counts as internal.
 - An answer or a forward goes out when one address has several sender identities. Before, it stopped and asked which address to use.

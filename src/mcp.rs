@@ -603,6 +603,16 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
             };
             ErrorData::invalid_params(text, None)
         }
+        // Stalwart's answer, too, when what was asked for is too large for it.
+        JmapError::Method { ref error_type, .. } if error_type == "serverUnavailable" => {
+            ErrorData::internal_error(
+                format!(
+                    "{e} If this stays so, the messages may be too large to read together; ask \
+                     for fewer at once"
+                ),
+                None,
+            )
+        }
         JmapError::TooLarge | JmapError::AnswerTooLarge => {
             ErrorData::invalid_params(e.to_string(), None)
         }
@@ -692,10 +702,17 @@ fn addrs(email: &Value, field: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Most addresses of one field that a tool shows. A header has room for tens of
+/// thousands, which would fill the context of the client.
+const MAX_SHOWN_ADDRESSES: usize = 200;
+
 fn sanitize_external_list(values: Vec<String>) -> Vec<String> {
+    let more = values.len().saturating_sub(MAX_SHOWN_ADDRESSES);
     values
         .into_iter()
+        .take(MAX_SHOWN_ADDRESSES)
         .map(|value| crate::content_sandbox::sanitize_external_text(&value))
+        .chain((more > 0).then(|| format!("(and {more} more)")))
         .collect()
 }
 
@@ -2642,6 +2659,15 @@ mod tests {
     fn capped_limit_clamps() {
         assert_eq!(capped_email_limit(1000), MAX_EMAIL_LIMIT);
         assert_eq!(capped_email_limit(5), 5);
+    }
+
+    #[test]
+    fn a_very_long_list_of_addresses_is_cut() {
+        let list = |n: usize| sanitize_external_list(vec!["a@x.test".to_owned(); n]);
+        assert_eq!(list(200), vec!["a@x.test"; 200]);
+        let cut = list(60_000);
+        assert_eq!(cut.len(), 201);
+        assert_eq!(cut[200], "(and 59800 more)");
     }
 
     #[test]
