@@ -32,10 +32,14 @@ const SESSION_CAP: usize = 256;
 pub enum JmapError {
     #[error("not authenticated to Stalwart (token expired or rejected)")]
     Unauthorized,
-    #[error("JMAP transport error: {0}")]
+    #[error("{}", crate::upstream::transport(.0))]
     Http(#[from] reqwest::Error),
-    #[error("JMAP endpoint returned non-2xx: {status}")]
+    #[error("{}", crate::upstream::status(*status))]
     Upstream { status: u16 },
+    #[error(
+        "the mail server answered with a web page instead of data. It may be in maintenance, or `JMAP_MCP_STALWART_JMAP_BASE_URL` is not its address"
+    )]
+    WebPage,
     #[error("JMAP method error: {error_type}{}", .description.as_deref().map(|d| format!(" — {d}")).unwrap_or_default())]
     Method {
         error_type: String,
@@ -45,6 +49,17 @@ pub enum JmapError {
     Parse(String),
     #[error("attachment exceeds the configured size cap")]
     TooLarge,
+}
+
+impl JmapError {
+    /// The request went out, but its answer got lost.
+    pub fn is_unconfirmed(&self) -> bool {
+        match self {
+            Self::Http(error) => !error.is_connect(),
+            Self::Upstream { status } => matches!(status, 502 | 504),
+            _ => false,
+        }
+    }
 }
 
 /// The JMAP Session resource (subset we use).
@@ -179,9 +194,10 @@ impl JmapClient {
                 status: status.as_u16(),
             });
         }
-        let session: JmapSession = resp
-            .json()
-            .await
+        if crate::upstream::is_web_page(resp.headers()) {
+            return Err(JmapError::WebPage);
+        }
+        let session: JmapSession = serde_json::from_slice(&resp.bytes().await?)
             .map_err(|e| JmapError::Parse(format!("session resource: {e}")))?;
         self.session_insert(key, &session);
         Ok(session)
@@ -237,9 +253,10 @@ impl JmapClient {
                 status: status.as_u16(),
             });
         }
-        let envelope: Value = resp
-            .json()
-            .await
+        if crate::upstream::is_web_page(resp.headers()) {
+            return Err(JmapError::WebPage);
+        }
+        let envelope: Value = serde_json::from_slice(&resp.bytes().await?)
             .map_err(|e| JmapError::Parse(format!("method response envelope: {e}")))?;
         let responses = envelope
             .get("methodResponses")
@@ -357,8 +374,10 @@ impl JmapClient {
                 status: status.as_u16(),
             });
         }
-        resp.json()
-            .await
+        if crate::upstream::is_web_page(resp.headers()) {
+            return Err(JmapError::WebPage);
+        }
+        serde_json::from_slice(&resp.bytes().await?)
             .map_err(|e| JmapError::Parse(format!("blob upload response: {e}")))
     }
 

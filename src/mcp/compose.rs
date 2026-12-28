@@ -1157,7 +1157,7 @@ fn map_submit_err(e: JmapError) -> ErrorData {
     let unknown = match &e {
         JmapError::Http(e) => !e.is_connect(),
         // Reported for the whole request, so it can follow an accepted submission.
-        JmapError::Parse(_) | JmapError::Method { .. } => true,
+        JmapError::Parse(_) | JmapError::Method { .. } | JmapError::WebPage => true,
         JmapError::Upstream { status } => *status >= 500,
         _ => false,
     };

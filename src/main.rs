@@ -40,6 +40,7 @@ mod start_page;
 mod telemetry;
 mod token_introspect;
 mod tool_access;
+mod upstream;
 mod url_safety;
 mod views;
 

@@ -81,7 +81,7 @@ fn classified(error: JmapError) -> ErrorData {
         JmapError::Http(_) => ("transport", None),
         JmapError::Upstream { status } => ("upstream", Some(*status)),
         JmapError::Method { .. } => ("method", None),
-        JmapError::Parse(_) => ("parse", None),
+        JmapError::Parse(_) | JmapError::WebPage => ("parse", None),
         JmapError::TooLarge => ("size", None),
     };
     tracing::warn!(

@@ -576,6 +576,13 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
             ErrorData::invalid_params(description.clone().unwrap_or_else(|| e.to_string()), None)
         }
         JmapError::TooLarge => ErrorData::invalid_params(e.to_string(), None),
+        // The answer got lost, so nobody knows whether the server did the work.
+        ref lost if lost.is_unconfirmed() => ErrorData::internal_error(
+            format!(
+                "{e}. If this call changes something, check whether it did before you repeat it"
+            ),
+            None,
+        ),
         other => ErrorData::internal_error(other.to_string(), None),
     }
 }

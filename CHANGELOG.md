@@ -6,6 +6,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- Errors say what is wrong with the mail server and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.
 - The start page and the README name the current menus of Claude and ChatGPT.
 - `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
@@ -14,6 +15,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- When the connection breaks off during a call, the error says that a change may have been made.
 - A folder made with `create_mailbox` shows up in mail apps. Before, it was not subscribed, and most apps hide such folders.
 - `move_to_mailbox` and `copy_to_mailbox` say that the target mailbox does not exist, and a refused address such as `Bob <bob@…>` is answered with the form to use.
 - `in_reply_to` takes ids without an `@` or with unusual characters, and the answer carries `References`, which some mail programs need to show it in the conversation.
