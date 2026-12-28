@@ -331,6 +331,13 @@ impl JmapClient {
                 status: status.as_u16(),
             });
         }
+        // An attachment can be a web page itself; then its type says so.
+        if crate::upstream::is_web_page(resp.headers())
+            && !content_type.contains("html")
+            && content_type != "application/octet-stream"
+        {
+            return Err(JmapError::WebPage);
+        }
         if let Some(len) = resp.content_length()
             && len > max_bytes
         {
