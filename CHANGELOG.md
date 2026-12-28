@@ -6,6 +6,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
 - `forward_email` gives the date of the original, when it has a valid one.
 - `send_email_with_attachments` takes `in_reply_to`, so an answer can carry a file.
