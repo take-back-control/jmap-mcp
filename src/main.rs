@@ -29,6 +29,7 @@ mod missing;
 mod oauth_metadata;
 mod oauth_proxy;
 mod oauth_redirect;
+mod orders;
 mod origin_allowlist;
 /// Handler-level tests for `query_email_ids`, in their own file: there are
 /// enough of them to bury the transport tests `mod tests` exists for.

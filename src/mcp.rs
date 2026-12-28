@@ -579,6 +579,10 @@ fn missing_token_err() -> ErrorData {
     ErrorData::internal_error("no access token in request context", None)
 }
 
+/// What to say when an answer got lost and the call may have changed something.
+const CHECK_FIRST: &str =
+    ". If this call changes something, check whether it did before you repeat it";
+
 /// Map a `JmapError` to an `ErrorData`. `Unauthorized` carries the stable
 /// `AUTH_EXPIRED_CODE` so `react_to_auth_expiry` can recognise it.
 fn map_jmap_err(e: JmapError) -> ErrorData {
@@ -619,7 +623,7 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
         // The answer got lost, so nobody knows whether the server did the work.
         ref lost if lost.is_unconfirmed() => ErrorData::internal_error(
             format!(
-                "{}. If this call changes something, check whether it did before you repeat it",
+                "{}{CHECK_FIRST}",
                 e.to_string().replace(crate::upstream::AGAIN, "")
             ),
             None,
@@ -1953,8 +1957,19 @@ impl ServerHandler for JmapMcpService {
             return Ok(answer.into());
         }
         self.complete_identity(&mut context).await;
+        let reads = self
+            .tool_router
+            .get(&request.name)
+            .and_then(|tool| tool.annotations.as_ref()?.read_only_hint)
+            == Some(true);
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        short_errors(self.tool_router.call(call).await)
+        short_errors(self.tool_router.call(call).await).map_err(|mut error| {
+            if reads {
+                let text = error.message.replace(CHECK_FIRST, crate::upstream::AGAIN);
+                error.message = text.into();
+            }
+            error
+        })
     }
 
     async fn list_tools(
