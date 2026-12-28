@@ -69,19 +69,8 @@ impl SearchEmailsParams {
             ("before", "received_before", &self.received_before),
         ] {
             let Some(moment) = moment else { continue };
-            let moment = match moment.len() {
-                10 => format!("{moment}T00:00:00Z"),
-                _ => moment.clone(),
-            };
-            super::query_ids::validated_utc_date(field, &moment).map_err(|_| {
-                ErrorData::invalid_params(
-                    format!(
-                        "{field} must be a day such as 2026-12-31 or a moment in UTC such as \
-                         2026-12-31T09:30:00Z"
-                    ),
-                    None,
-                )
-            })?;
+            let moment = super::query_ids::whole_day(moment);
+            super::query_ids::validated_utc_date(field, &moment)?;
             filter.insert(key.to_owned(), json!(moment));
         }
         if filter.is_empty() {

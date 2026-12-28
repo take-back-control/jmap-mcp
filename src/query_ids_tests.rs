@@ -748,7 +748,7 @@ async fn query_email_ids_rejects_invalid_arguments() {
             "sort",
         ),
         (
-            serde_json::json!({ "mailbox_id": "mb-1", "received_after": "2026-01-01" }),
+            serde_json::json!({ "mailbox_id": "mb-1", "received_after": "2026-02-30" }),
             "received_after",
         ),
         (
@@ -1079,6 +1079,23 @@ async fn query_email_ids_treats_trailing_fraction_zeros_as_the_same_instant() {
             "got: {out}"
         );
     }
+}
+
+#[tokio::test]
+async fn query_email_ids_takes_a_day_alone_as_its_first_moment() {
+    let stalwart = mock_query_jmap(backend(10)).await;
+    let out = call_tool(
+        harness_config(&stalwart.uri()),
+        "query_email_ids",
+        serde_json::json!({ "mailbox_id": "mb-1", "received_after": "2020-12-27" }),
+    )
+    .await;
+    assert_ne!(out["result"]["isError"].as_bool(), Some(true), "{out}");
+    let sent = stalwart.received_requests().await.unwrap();
+    assert!(
+        sent.iter()
+            .any(|request| String::from_utf8_lossy(&request.body).contains("2020-12-27T00:00:00Z"))
+    );
 }
 
 /// The deliberate edges of the accepted `UTCDate` subset. Each of these is

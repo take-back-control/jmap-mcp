@@ -6,6 +6,7 @@
 //! `Email/get`, so no body, subject, address or header ever passes through it.
 
 use sha2::{Digest as _, Sha256};
+use std::borrow::Cow;
 
 use super::*;
 
@@ -84,6 +85,15 @@ pub(super) struct UtcDate {
 /// not see between two dates it had accepted as distinct.
 const MAX_FRACTION_DIGITS: usize = 9;
 
+/// A day alone is its first moment in UTC.
+pub(super) fn whole_day(value: &str) -> Cow<'_, str> {
+    if value.len() == 10 {
+        format!("{value}T00:00:00Z").into()
+    } else {
+        value.into()
+    }
+}
+
 /// A JMAP `UTCDate` as RFC 8620 §1.4 defines it: RFC 3339 `date-time` with a
 /// literal `Z` offset, optionally carrying a fractional second.
 ///
@@ -107,8 +117,8 @@ pub(super) fn validated_utc_date(field: &str, value: &str) -> Result<UtcDate, Er
     let invalid = |why: &str| {
         ErrorData::invalid_params(
             format!(
-                "{field}: {why} — expected a JMAP UTCDate like 2026-01-31T09:30:00Z \
-                 (RFC 3339 date-time with a literal Z offset)"
+                "{field}: {why}; it must be a day such as 2026-12-31 or a moment in UTC such as \
+                 2026-12-31T09:30:00Z"
             ),
             None,
         )
@@ -366,12 +376,12 @@ fn build_filter(params: &QueryEmailIdsParams) -> Result<Value, ErrorData> {
     let after = params
         .received_after
         .as_deref()
-        .map(|v| validated_utc_date("received_after", v))
+        .map(|v| validated_utc_date("received_after", &whole_day(v)))
         .transpose()?;
     let before = params
         .received_before
         .as_deref()
-        .map(|v| validated_utc_date("received_before", v))
+        .map(|v| validated_utc_date("received_before", &whole_day(v)))
         .transpose()?;
     // Compared as instants, never as text: `…00:00:00Z` sorts *after*
     // `…00:00:00.5Z` as a string while coming before it in time, so a text

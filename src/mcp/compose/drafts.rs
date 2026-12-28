@@ -152,7 +152,9 @@ fn normalize_subject(subject: &str) -> Result<String, ErrorData> {
 
 fn bare_address(address: &str) -> Result<(), ErrorData> {
     let Some((local, domain)) = address.split_once('@') else {
-        return Err(invalid("Draft addresses must be bare email addresses"));
+        return Err(invalid(
+            "Draft addresses must be bare email addresses, such as bob@example.com without a name",
+        ));
     };
     if local.is_empty()
         || domain.is_empty()
@@ -161,7 +163,9 @@ fn bare_address(address: &str) -> Result<(), ErrorData> {
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || ['<', '>', ';', ','].contains(&c))
     {
-        return Err(invalid("Draft addresses must be bare email addresses"));
+        return Err(invalid(
+            "Draft addresses must be bare email addresses, such as bob@example.com without a name",
+        ));
     }
     Ok(())
 }

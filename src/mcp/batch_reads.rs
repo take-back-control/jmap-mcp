@@ -14,7 +14,9 @@
 //! Both are read-only. Neither sets a keyword, so reading a message here does
 //! not mark it `$seen`.
 
-use super::query_ids::{IssuedQuery, UtcDate, page_from_payload, short_token, validated_utc_date};
+use super::query_ids::{
+    IssuedQuery, UtcDate, page_from_payload, short_token, validated_utc_date, whole_day,
+};
 use super::*;
 
 /// Default and hard cap on headers per `list_emails_since` call.
@@ -245,7 +247,7 @@ impl ListRequest {
             after: params
                 .received_after
                 .as_deref()
-                .map(|v| validated_utc_date("received_after", v))
+                .map(|v| validated_utc_date("received_after", &whole_day(v)))
                 .transpose()?,
             position: params.position.unwrap_or(0),
             limit,
