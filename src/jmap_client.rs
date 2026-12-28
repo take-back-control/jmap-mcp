@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tracing::{debug, warn};
 
 /// JMAP Mail capability URN — used to resolve the primary mail account id.
@@ -27,9 +28,14 @@ pub const CAP_SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 #[allow(unknown_lints, clippy::duration_suboptimal_units)]
 const SESSION_TTL: Duration = Duration::from_secs(3600);
 const SESSION_CAP: usize = 256;
-/// Most bytes of one answer. The size of a message is up to its sender, and
-/// parsing takes about three times the memory of the answer.
+/// Most bytes of one answer. The size of a message is up to its sender.
 const MAX_ANSWER_BYTES: u64 = 32 * 1024 * 1024;
+/// Most memory of one answer once it is parsed, estimated.
+const MAX_PARSED_BYTES: usize = 128 * 1024 * 1024;
+/// An answer that outgrows this waits for one of [`LARGE_ANSWERS`] slots, which
+/// it keeps until it is parsed.
+const LARGE_ANSWER_BYTES: usize = 1024 * 1024;
+const LARGE_ANSWERS: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum JmapError {
@@ -122,6 +128,7 @@ pub struct JmapClient {
     /// Stalwart itself has HTTPS, so the addresses it names must, too.
     https_only_addresses: bool,
     sessions: Arc<RwLock<HashMap<[u8; 32], CachedSession>>>,
+    large_answers: Arc<Semaphore>,
 }
 
 #[allow(clippy::missing_fields_in_debug)] // intentionally redacts session/token state
@@ -167,6 +174,7 @@ impl JmapClient {
             https_only_addresses: !is_plain_http(&discovery_url),
             discovery_url,
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            large_answers: Arc::new(Semaphore::new(LARGE_ANSWERS)),
         })
     }
 
@@ -207,7 +215,7 @@ impl JmapClient {
         if crate::upstream::is_web_page(resp.headers()) {
             return Err(JmapError::WebPage);
         }
-        let session: JmapSession = serde_json::from_slice(&read_answer(resp).await?)
+        let session: JmapSession = serde_json::from_slice(&self.read_answer(resp).await?.0)
             .map_err(|e| JmapError::Parse(format!("session resource: {e}")))?;
         let addresses = [&session.api_url, &session.download_url, &session.upload_url];
         if self.https_only_addresses && addresses.into_iter().any(|url| is_plain_http(url)) {
@@ -270,23 +278,26 @@ impl JmapClient {
         if crate::upstream::is_web_page(resp.headers()) {
             return Err(JmapError::WebPage);
         }
-        let envelope: Value = serde_json::from_slice(&read_answer(resp).await?)
+        let (answer, _slot) = self.read_answer(resp).await?;
+        let mut envelope: Value = serde_json::from_slice(&answer)
             .map_err(|e| JmapError::Parse(format!("method response envelope: {e}")))?;
-        let responses = envelope
-            .get("methodResponses")
-            .and_then(Value::as_array)
-            .ok_or_else(|| JmapError::Parse("missing methodResponses array".into()))?;
+        drop(answer);
+        let Some(Value::Array(responses)) = envelope.get_mut("methodResponses").map(Value::take)
+        else {
+            return Err(JmapError::Parse("missing methodResponses array".into()));
+        };
 
         let mut out = Vec::with_capacity(responses.len());
-        for r in responses {
+        for mut r in responses {
             let arr = r
-                .as_array()
+                .as_array_mut()
                 .ok_or_else(|| JmapError::Parse("methodResponse is not an array".into()))?;
             let name = arr
                 .first()
                 .and_then(Value::as_str)
-                .ok_or_else(|| JmapError::Parse("methodResponse[0] not a string".into()))?;
-            let payload = arr.get(1).cloned().unwrap_or(Value::Null);
+                .ok_or_else(|| JmapError::Parse("methodResponse[0] not a string".into()))?
+                .to_owned();
+            let payload = arr.get_mut(1).map(Value::take).unwrap_or_default();
             let call_id = arr.get(2).and_then(Value::as_str).unwrap_or("").to_owned();
             if name == "error" {
                 let error_type = payload
@@ -303,7 +314,7 @@ impl JmapClient {
                     description,
                 });
             }
-            out.push((name.to_owned(), payload, call_id));
+            out.push((name, payload, call_id));
         }
         Ok(out)
     }
@@ -352,9 +363,8 @@ impl JmapClient {
         {
             return Err(JmapError::WebPage);
         }
-        read_limited(resp, max_bytes)
-            .await?
-            .ok_or(JmapError::TooLarge)
+        let read = read_limited(resp, max_bytes, &self.large_answers).await?;
+        read.map(|(body, _)| body).ok_or(JmapError::TooLarge)
     }
 
     /// Upload raw bytes to the session's `uploadUrl` template, returning the
@@ -391,8 +401,18 @@ impl JmapClient {
         if crate::upstream::is_web_page(resp.headers()) {
             return Err(JmapError::WebPage);
         }
-        serde_json::from_slice(&read_answer(resp).await?)
+        serde_json::from_slice(&self.read_answer(resp).await?.0)
             .map_err(|e| JmapError::Parse(format!("blob upload response: {e}")))
+    }
+
+    async fn read_answer(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<(Vec<u8>, Option<SemaphorePermit<'_>>), JmapError> {
+        read_limited(response, MAX_ANSWER_BYTES, &self.large_answers)
+            .await?
+            .filter(|(body, _)| fits_when_parsed(body))
+            .ok_or(JmapError::AnswerTooLarge)
     }
 
     /// Drop the cached session for a token (after a 401 from Stalwart).
@@ -497,32 +517,54 @@ pub fn log_set_failures(method: &str, payload: &Value) {
 }
 
 fn is_plain_http(url: &str) -> bool {
-    url.get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http:"))
+    url::Url::parse(url).is_ok_and(|url| url.scheme() == "http")
 }
 
-/// The body, or `None` as soon as it is larger than `max_bytes`.
+/// Whether the parsed form of a JSON text fits in [`MAX_PARSED_BYTES`]. Small
+/// objects, such as the addresses of a message, take far more memory than text.
+fn fits_when_parsed(json: &[u8]) -> bool {
+    let mut bytes = json.len();
+    let (mut in_text, mut escaped) = (false, false);
+    for byte in json {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_text => escaped = true,
+            b'"' => in_text = !in_text,
+            _ if in_text => {}
+            b'{' => bytes += 640,
+            b'[' | b',' => bytes += 64,
+            _ => {}
+        }
+    }
+    bytes <= MAX_PARSED_BYTES
+}
+
+/// The body, or `None` as soon as it is larger than `max_bytes`. A body that
+/// outgrows [`LARGE_ANSWER_BYTES`] waits for one of `slots` and comes with it.
 async fn read_limited(
     mut response: reqwest::Response,
     max_bytes: u64,
-) -> Result<Option<Vec<u8>>, reqwest::Error> {
+    slots: &Semaphore,
+) -> Result<Option<(Vec<u8>, Option<SemaphorePermit<'_>>)>, reqwest::Error> {
     if response.content_length().is_some_and(|len| len > max_bytes) {
         return Ok(None);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if (body.len() + chunk.len()) as u64 > max_bytes {
+    let mut slot = None;
+    loop {
+        let chunk = response.chunk().await?;
+        let Some(chunk) = chunk else { break };
+        let len = body.len() + chunk.len();
+        if len as u64 > max_bytes {
             return Ok(None);
+        }
+        if len > LARGE_ANSWER_BYTES && slot.is_none() {
+            // Fails only once the semaphore is closed, which nobody does.
+            slot = slots.acquire().await.ok();
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(Some(body))
-}
-
-async fn read_answer(response: reqwest::Response) -> Result<Vec<u8>, JmapError> {
-    read_limited(response, MAX_ANSWER_BYTES)
-        .await?
-        .ok_or(JmapError::AnswerTooLarge)
+    Ok(Some((body, slot)))
 }
 
 #[cfg(test)]
@@ -700,7 +742,29 @@ mod tests {
                 .await;
         });
         let response = reqwest::get(url).await.unwrap();
-        assert_eq!(read_limited(response, 9).await.unwrap(), None);
+        let slots = Semaphore::new(1);
+        assert!(read_limited(response, 9, &slots).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn many_small_objects_do_not_fit() {
+        let addresses = |count| {
+            let one = r#"{"name":null,"email":"a@b"},"#;
+            format!("[{}null]", one.repeat(count)).into_bytes()
+        };
+        assert!(fits_when_parsed(&addresses(100_000)));
+        assert!(!fits_when_parsed(&addresses(300_000)));
+        // Text that only looks like it.
+        let text = json!(r#"\"{,{"#.repeat(1_000_000)).to_string();
+        assert!(fits_when_parsed(text.as_bytes()));
+    }
+
+    #[test]
+    fn plain_http_is_found_however_it_is_written() {
+        for url in ["http://m/x", " http://m/x", "\nHTTP://m/x", "ht\ttp://m/x"] {
+            assert!(is_plain_http(url), "{url:?}");
+        }
+        assert!(!is_plain_http("https://m/{accountId}/?type={type}"));
     }
 
     #[tokio::test]
