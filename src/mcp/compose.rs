@@ -962,11 +962,7 @@ impl JmapMcpService {
         resps
             .into_iter()
             .find(|(n, _, _)| n == "Email/get")
-            .and_then(|(_, p, _)| {
-                p.get("list")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first().cloned())
-            })
+            .and_then(|(_, p, _)| list_of(p)?.into_iter().next())
             .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))
     }
 }

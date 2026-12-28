@@ -246,7 +246,7 @@ impl JmapMcpService {
         Ok(resps
             .into_iter()
             .find(|(name, _, _)| name == "Mailbox/get")
-            .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
+            .and_then(|(_, p, _)| list_of(p))
             .unwrap_or_default())
     }
 
@@ -607,8 +607,8 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
         JmapError::Method { ref error_type, .. } if error_type == "serverUnavailable" => {
             ErrorData::internal_error(
                 format!(
-                    "{e} If this stays so, the messages may be too large to read together; ask \
-                     for fewer at once"
+                    "{e} If this stays so while reading messages, they may be too large \
+                     together; ask for fewer at once"
                 ),
                 None,
             )
@@ -681,6 +681,18 @@ fn emit_tool_audit(
 }
 
 // ----- email JSON helpers -----
+
+/// The `list` of a `/get` answer, taken out of it: a copy of a large message
+/// would need its memory twice.
+fn list_of(answer: Value) -> Option<Vec<Value>> {
+    let Value::Object(mut answer) = answer else {
+        return None;
+    };
+    match answer.remove("list")? {
+        Value::Array(list) => Some(list),
+        _ => None,
+    }
+}
 
 /// Format a JMAP address list (`[{name,email}]`) as `Name <email>` strings.
 fn addrs(email: &Value, field: &str) -> Vec<String> {
@@ -1422,7 +1434,7 @@ impl JmapMcpService {
             let list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
-                .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
+                .and_then(|(_, p, _)| list_of(p))
                 .unwrap_or_default();
             let emails: Vec<EmailSummary> = list
                 .iter()
@@ -1530,11 +1542,7 @@ impl JmapMcpService {
             let email = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
-                .and_then(|(_, p, _)| {
-                    p.get("list")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first().cloned())
-                })
+                .and_then(|(_, p, _)| list_of(p)?.into_iter().next())
                 .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))?;
 
             let mut raw_body = extract_text_body(&email);
@@ -1787,7 +1795,7 @@ impl JmapMcpService {
         Ok(resps
             .into_iter()
             .find(|(n, _, _)| n == "Identity/get")
-            .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
+            .and_then(|(_, p, _)| list_of(p))
             .unwrap_or_default())
     }
 

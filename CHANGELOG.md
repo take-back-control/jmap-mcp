@@ -19,7 +19,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 - Several calls at the same time no longer fail with "HTTP 400". The mail server takes only a few requests per person at once; the others now wait and are repeated.
 - A message with thousands of recipients shows the first 200 and how many more there are, and when the mail server cannot answer for so many large messages at once, the error says to ask for fewer.
-- **Security:** answers of the mail server are read up to 32 MiB, or about 200,000 addresses, and large ones one at a time. The size of a thread is up to those who write to you, and a very large one could end the server for everybody.
+- **Security:** answers of the mail server are read up to 32 MiB, or about 70,000 addresses, and large ones one at a time. The size of a thread is up to those who write to you, and a very large one could end the server for everybody.
 - **Security:** the sign-in is no longer sent to an address without HTTPS that the mail server names when its own has HTTPS, a refused attachment address no longer reveals which internal IP it has, and `64:ff9b:1::/48` counts as internal.
 - An answer or a forward goes out when one address has several sender identities. Before, it stopped and asked which address to use.
 - `send_email_with_attachments` refuses a `mime_type` that is none, such as `csv`. Before, the file went out with a broken type.

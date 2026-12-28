@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use axum::body::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -31,11 +32,13 @@ const SESSION_CAP: usize = 256;
 /// Most bytes of one answer. The size of a message is up to its sender.
 const MAX_ANSWER_BYTES: u64 = 32 * 1024 * 1024;
 /// Most memory of one answer once it is parsed, estimated.
-const MAX_PARSED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_PARSED_BYTES: usize = 64 * 1024 * 1024;
 /// An answer that outgrows this waits for one of [`LARGE_ANSWERS`] slots, which
 /// it keeps until it is parsed.
 const LARGE_ANSWER_BYTES: usize = 1024 * 1024;
 const LARGE_ANSWERS: usize = 1;
+/// How long an answer may keep its slot while nothing arrives.
+const STALLED: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 pub enum JmapError {
@@ -532,7 +535,8 @@ fn fits_when_parsed(json: &[u8]) -> bool {
             b'"' => in_text = !in_text,
             _ if in_text => {}
             b'{' => bytes += 640,
-            b'[' | b',' => bytes += 64,
+            b'[' => bytes += 144,
+            b',' => bytes += 128,
             _ => {}
         }
     }
@@ -541,6 +545,7 @@ fn fits_when_parsed(json: &[u8]) -> bool {
 
 /// The body, or `None` as soon as it is larger than `max_bytes`. A body that
 /// outgrows [`LARGE_ANSWER_BYTES`] waits for one of `slots` and comes with it.
+/// While nothing arrives, the slot is free for others.
 async fn read_limited(
     mut response: reqwest::Response,
     max_bytes: u64,
@@ -552,9 +557,13 @@ async fn read_limited(
     let mut body = Vec::new();
     let mut slot = None;
     loop {
-        let chunk = response.chunk().await?;
-        let Some(chunk) = chunk else { break };
-        let len = body.len() + chunk.len();
+        let chunk = if let Ok(chunk) = tokio::time::timeout(STALLED, response.chunk()).await {
+            chunk?
+        } else {
+            slot = None;
+            response.chunk().await?
+        };
+        let len = body.len() + chunk.as_ref().map_or(0, Bytes::len);
         if len as u64 > max_bytes {
             return Ok(None);
         }
@@ -562,6 +571,7 @@ async fn read_limited(
             // Fails only once the semaphore is closed, which nobody does.
             slot = slots.acquire().await.ok();
         }
+        let Some(chunk) = chunk else { break };
         body.extend_from_slice(&chunk);
     }
     Ok(Some((body, slot)))
@@ -746,14 +756,58 @@ mod tests {
         assert!(read_limited(response, 9, &slots).await.unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn a_stalled_answer_gives_its_slot_to_others() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // The first answer stops half way, the second one is complete.
+        tokio::spawn(async move {
+            let half = vec![b'x'; 2 * LARGE_ANSWER_BYTES];
+            for parts in [1, 2] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 1024]).await.unwrap();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                    2 * half.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                for _ in 0..parts {
+                    socket.write_all(&half).await.unwrap();
+                }
+                // Stays open.
+                std::mem::forget(socket);
+            }
+            std::future::pending::<()>().await;
+        });
+        let slots = Arc::new(Semaphore::new(1));
+        let first = reqwest::get(&url).await.unwrap();
+        let held = Arc::clone(&slots);
+        tokio::spawn(async move { read_limited(first, u64::MAX, &held).await.map(|_| ()) });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while slots.available_permits() == 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let second = reqwest::get(&url).await.unwrap();
+        let read = read_limited(second, u64::MAX, &slots);
+        let read = tokio::time::timeout(Duration::from_secs(10), read).await;
+        assert_eq!(
+            read.unwrap().unwrap().unwrap().0.len(),
+            4 * LARGE_ANSWER_BYTES
+        );
+    }
+
     #[test]
     fn many_small_objects_do_not_fit() {
         let addresses = |count| {
             let one = r#"{"name":null,"email":"a@b"},"#;
             format!("[{}null]", one.repeat(count)).into_bytes()
         };
-        assert!(fits_when_parsed(&addresses(100_000)));
-        assert!(!fits_when_parsed(&addresses(300_000)));
+        assert!(fits_when_parsed(&addresses(65_000)));
+        assert!(!fits_when_parsed(&addresses(100_000)));
         // Text that only looks like it.
         let text = json!(r#"\"{,{"#.repeat(1_000_000)).to_string();
         assert!(fits_when_parsed(text.as_bytes()));

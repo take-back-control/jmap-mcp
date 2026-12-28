@@ -278,11 +278,7 @@ impl JmapMcpService {
             let vacation = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "VacationResponse/get")
-                .and_then(|(_, p, _)| {
-                    p.get("list")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first().cloned())
-                });
+                .and_then(|(_, p, _)| list_of(p)?.into_iter().next());
             structured_result(&VacationResponseResult {
                 enabled: vacation
                     .as_ref()

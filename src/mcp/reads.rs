@@ -278,11 +278,7 @@ impl JmapMcpService {
             let m = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Mailbox/get")
-                .and_then(|(_, p, _)| {
-                    p.get("list")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first().cloned())
-                })
+                .and_then(|(_, p, _)| list_of(p)?.into_iter().next())
                 .ok_or_else(|| ErrorData::invalid_params("mailbox_id: not found", None))?;
             structured_result(&GetMailboxInfoResult {
                 id: str_field(&m, "id").unwrap_or_else(|| params.mailbox_id.clone()),
@@ -395,9 +391,9 @@ impl JmapMcpService {
                 .and_then(|(_, p, _)| p.get("total").and_then(Value::as_u64))
                 .unwrap_or(0);
             let list = resps
-                .iter()
+                .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
-                .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
+                .and_then(|(_, p, _)| list_of(p))
                 .unwrap_or_default();
             let ids: Vec<String> = list.iter().filter_map(|e| str_field(e, "id")).collect();
 
@@ -668,7 +664,7 @@ impl JmapMcpService {
             let mut list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Mailbox/get")
-                .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
+                .and_then(|(_, p, _)| list_of(p))
                 .unwrap_or_default();
             list.sort_by_cached_key(super::mailbox_order);
             let mut total_unread: u64 = 0;
@@ -833,11 +829,7 @@ impl JmapMcpService {
             let email = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
-                .and_then(|(_, p, _)| {
-                    p.get("list")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first().cloned())
-                })
+                .and_then(|(_, p, _)| list_of(p)?.into_iter().next())
                 .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))?;
             let received_at = str_field(&email, "receivedAt");
             let raw_subject = str_field(&email, "subject");
@@ -940,11 +932,7 @@ impl JmapMcpService {
             let email = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
-                .and_then(|(_, p, _)| {
-                    p.get("list")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first().cloned())
-                })
+                .and_then(|(_, p, _)| list_of(p)?.into_iter().next())
                 .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))?;
             let suspicious = external_texts_suspicious(attachment_texts(&email));
             let attachments: Vec<AttachmentInfo> = email
@@ -1038,7 +1026,7 @@ impl JmapMcpService {
         let list = resps
             .into_iter()
             .find(|(n, _, _)| n == "SearchSnippet/get")
-            .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
+            .and_then(|(_, p, _)| list_of(p))
             .unwrap_or_default();
         let mut out = std::collections::HashMap::new();
         for s in &list {
