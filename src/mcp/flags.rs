@@ -2,7 +2,7 @@
 //! keywords, and move/copy messages between mailboxes. Each is one `Email/set`
 //! update applied to a batch of email ids.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
@@ -206,7 +206,7 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
             let kw = &params.keyword;
-            let patch = json!({ format!("keywords/{kw}"): true });
+            let patch = keyword_patch(kw, &json!(true))?;
             let (updated, failed) = self
                 .email_set_update(
                     &token.header_value(),
@@ -261,7 +261,7 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
             let kw = &params.keyword;
-            let patch = json!({ format!("keywords/{kw}"): Value::Null });
+            let patch = keyword_patch(kw, &Value::Null)?;
             let (updated, failed) = self
                 .email_set_update(
                     &token.header_value(),
@@ -469,6 +469,23 @@ impl JmapMcpService {
     }
 }
 
+/// The patch for one keyword, checked as RFC 8621 (section 4.1.1) has it.
+fn keyword_patch(keyword: &str, value: &Value) -> Result<Value, ErrorData> {
+    let allowed = |c: char| c.is_ascii_graphic() && !"(){]%*\"\\".contains(c);
+    if keyword.is_empty() || keyword.len() > 255 || !keyword.chars().all(allowed) {
+        return Err(ErrorData::invalid_params(
+            format!(
+                "nothing was changed: keyword {keyword:?} must be ASCII without spaces and \
+                 without ( ) {{ ] % * \" \\, such as $flagged or follow-up"
+            ),
+            None,
+        ));
+    }
+    // The name is part of a JSON pointer.
+    let name = keyword.replace('~', "~0").replace('/', "~1");
+    Ok(json!({ format!("keywords/{name}"): value }))
+}
+
 /// How many records an `Email/set` changed, and why it refused the others.
 /// An error when it refused all of them.
 pub(super) fn set_outcome(
@@ -483,7 +500,12 @@ pub(super) fn set_outcome(
     crate::jmap_client::log_set_failures("Email/set", payload);
     let count = match &payload[done] {
         Value::Object(ids) => ids.len(),
-        Value::Array(ids) => ids.len(),
+        // Stalwart names an id twice that was asked for twice.
+        Value::Array(ids) => ids
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<BTreeSet<_>>()
+            .len(),
         _ => 0,
     };
     let failed: BTreeMap<String, String> = payload[refused]
@@ -513,6 +535,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_keyword_is_checked_and_escaped() {
+        let patch = keyword_patch("a/b~c", &json!(true)).unwrap();
+        assert_eq!(patch, json!({ "keywords/a~1b~0c": true }));
+        assert!(keyword_patch("$flagged", &Value::Null).is_ok());
+        for wrong in ["", "follow up", "größe", "a*"] {
+            assert!(keyword_patch(wrong, &json!(true)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn refused_ids_are_named_and_a_full_refusal_is_an_error() {
         let resps = |payload| vec![("Email/set".to_owned(), payload, "e".to_owned())];
         let refused = json!({ "E2": { "type": "notFound" } });
@@ -526,7 +558,7 @@ mod tests {
         assert_eq!((count, failed["E2"].as_str()), (1, "notFound"));
 
         let (count, failed) = set_outcome(
-            &resps(json!({ "destroyed": ["E1"], "notDestroyed": refused })),
+            &resps(json!({ "destroyed": ["E1", "E1"], "notDestroyed": refused })),
             "destroyed",
             "notDestroyed",
         )

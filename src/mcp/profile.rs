@@ -176,11 +176,14 @@ impl JmapMcpService {
                 let reason = resps
                     .iter()
                     .find(|(n, _, _)| n == "Identity/set")
-                    .and_then(|(_, p, _)| p.get("notCreated"))
-                    .map_or_else(
-                        || "server created no identity".to_owned(),
-                        std::string::ToString::to_string,
-                    );
+                    .and_then(|(_, p, _)| {
+                        let refused = &p["notCreated"]["i"];
+                        refused["description"]
+                            .as_str()
+                            .or_else(|| refused["type"].as_str())
+                    })
+                    .unwrap_or("the server gave no reason")
+                    .trim_end_matches('.');
                 return Err(ErrorData::invalid_params(
                     format!(
                         "could not create identity {email}: {reason}. The address must be one \

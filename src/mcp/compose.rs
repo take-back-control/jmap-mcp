@@ -1020,11 +1020,36 @@ fn refuse_non_addresses(email: &Value) -> Result<(), ErrorData> {
     ))
 }
 
+/// `type/subtype`, with parameters if there are any.
+fn is_mime_type(text: &str) -> bool {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))
+    };
+    let bare = text.split(';').next().unwrap_or_default().trim();
+    text.chars().all(|c| !c.is_control())
+        && bare
+            .split_once('/')
+            .is_some_and(|(kind, subtype)| token(kind) && token(subtype))
+}
+
 /// The content of every file, before the first one is uploaded.
 fn decoded(files: &[AttachmentInput]) -> Result<Vec<Vec<u8>>, ErrorData> {
     files
         .iter()
         .map(|file| {
+            if !is_mime_type(&file.mime_type) {
+                return Err(ErrorData::invalid_params(
+                    format!(
+                        "attachment {}: mime_type {:?} is not a type such as text/csv or \
+                         application/pdf. Nothing was sent",
+                        file.filename, file.mime_type
+                    ),
+                    None,
+                ));
+            }
             base64::engine::general_purpose::STANDARD
                 .decode(file.body_base64.as_bytes())
                 .map_err(|error| {

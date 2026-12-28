@@ -17,6 +17,11 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- An answer or a forward goes out when one address has several sender identities. Before, it stopped and asked which address to use.
+- `send_email_with_attachments` refuses a `mime_type` that is none, such as `csv`. Before, the file went out with a broken type.
+- `set_keyword` and `unset_keyword` say which characters a keyword may have, and take one with `/`.
+- A folder name in place of its id is answered with where to find the id, also when reading.
+- `permanently_delete_email` counts an email once that is given twice.
 - `list_mailboxes` and `get_unread_summary` begin with the Inbox and keep the same order. Before, it changed with every call.
 - A refused change of a mailbox says what to do, and gives the id when the name is taken. Before, the error was the raw server answer.
 - When the connection breaks off during a call, the error says that a change may have been made.

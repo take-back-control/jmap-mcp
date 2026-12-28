@@ -501,7 +501,10 @@ fn choose_from_address(
             .or_else(|| {
                 let mut personal = owned.iter().filter(|a| !is_role_address(&a.email));
                 let only = personal.next()?;
-                personal.next().is_none().then(|| only.clone())
+                // One address can have several identities, each with its name.
+                personal
+                    .all(|a| a.email.eq_ignore_ascii_case(&only.email))
+                    .then(|| only.clone())
             })
             .ok_or_else(|| {
                 ErrorData::invalid_params(
@@ -543,6 +546,7 @@ fn sendable_list(owned: &[OwnedAddress]) -> String {
         .map(|a| a.email.as_str())
         .collect();
     v.sort_unstable();
+    v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     if v.is_empty() {
         return "(none)".to_owned();
     }
@@ -587,7 +591,16 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
             ref error_type,
             ref description,
         } if error_type == "notFound" || error_type == "invalidArguments" => {
-            ErrorData::invalid_params(description.clone().unwrap_or_else(|| e.to_string()), None)
+            let text = description.clone().unwrap_or_else(|| e.to_string());
+            // Stalwart gives only a position in the request.
+            let text = if text.starts_with("invalid JMAP ID") {
+                "an id is not valid; a mailbox is given by its id from list_mailboxes, not by \
+                 its name"
+                    .to_owned()
+            } else {
+                text
+            };
+            ErrorData::invalid_params(text, None)
         }
         JmapError::TooLarge => ErrorData::invalid_params(e.to_string(), None),
         // The answer got lost, so nobody knows whether the server did the work.
@@ -2323,6 +2336,20 @@ mod tests {
         let m = err.message.to_string();
         assert!(m.contains("not an address on this mailbox"), "{m}");
         assert!(m.contains("alice@example.com"), "{m}");
+    }
+
+    /// Two identities of one address are no reason to ask which address.
+    #[test]
+    fn one_address_with_two_identities_is_the_sender() {
+        let mut both = vec![
+            owned("alice@example.com", Some("b")),
+            owned("alice@example.com", Some("c")),
+        ];
+        let chosen = choose_from_address(&both, None, &[], None).unwrap();
+        assert_eq!(chosen.identity_id, "b");
+        assert_eq!(sendable_list(&both), "alice@example.com");
+        both.push(owned("al@example.com", Some("d")));
+        assert!(choose_from_address(&both, None, &[], None).is_err());
     }
 
     /// Role addresses are excluded from the suggestion list.
