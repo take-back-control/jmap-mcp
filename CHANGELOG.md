@@ -17,6 +17,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- `list_mailboxes` and `get_unread_summary` begin with the Inbox and keep the same order. Before, it changed with every call.
+- A refused change of a mailbox says what to do, and gives the id when the name is taken. Before, the error was the raw server answer.
 - When the connection breaks off during a call, the error says that a change may have been made.
 - A folder made with `create_mailbox` shows up in mail apps. Before, it was not subscribed, and most apps hide such folders.
 - `move_to_mailbox` and `copy_to_mailbox` say that the target mailbox does not exist, and a refused address such as `Bob <bob@…>` is answered with the form to use.

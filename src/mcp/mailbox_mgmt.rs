@@ -125,7 +125,7 @@ impl JmapMcpService {
                 .and_then(|c| c.get("m"))
                 .and_then(|m| m.get("id"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| mailbox_create_failure(payload))?
+                .ok_or_else(|| refused_change(payload, "notCreated", "m"))?
                 .to_owned();
             structured_result(&CreateMailboxResult {
                 mailbox_id,
@@ -193,7 +193,7 @@ impl JmapMcpService {
                 .map(|(_, p, _)| p)
                 .ok_or_else(|| ErrorData::internal_error("Mailbox/set: no response", None))?;
             if !set_updated(payload, &params.mailbox_id) {
-                return Err(mailbox_update_failure(payload, &params.mailbox_id));
+                return Err(refused_change(payload, "notUpdated", &params.mailbox_id));
             }
             structured_result(&RenameMailboxResult {
                 mailbox_id: params.mailbox_id.clone(),
@@ -278,7 +278,7 @@ impl JmapMcpService {
                         .any(|v| v.as_str() == Some(params.mailbox_id.as_str()))
                 });
             if !destroyed {
-                return Err(mailbox_destroy_failure(payload, &params.mailbox_id));
+                return Err(refused_change(payload, "notDestroyed", &params.mailbox_id));
             }
             structured_result(&DeleteMailboxResult {
                 mailbox_id: params.mailbox_id.clone(),
@@ -388,7 +388,7 @@ impl JmapMcpService {
                 .map(|(_, p, _)| p)
                 .ok_or_else(|| ErrorData::internal_error("Mailbox/set: no response", None))?;
             if !set_updated(payload, &mailbox_id) {
-                return Err(mailbox_update_failure(payload, &mailbox_id));
+                return Err(refused_change(payload, "notUpdated", &mailbox_id));
             }
             structured_result(&SubscribeMailboxResult {
                 mailbox_id: mailbox_id.clone(),
@@ -422,46 +422,32 @@ fn set_updated(payload: &Value, id: &str) -> bool {
         .is_some_and(|o| o.contains_key(id))
 }
 
-/// Build an error from a `Mailbox/set` that created nothing (surfacing the
-/// `notCreated` reason when present).
-fn mailbox_create_failure(payload: &Value) -> ErrorData {
-    let reason = payload.get("notCreated").map_or_else(
-        || "Mailbox/set created no mailbox".to_owned(),
-        std::string::ToString::to_string,
-    );
-    ErrorData::internal_error(format!("create mailbox failed: {reason}"), None)
-}
-
-/// Build an error from a `Mailbox/set` that failed to update `id` (surfacing
-/// the per-id `notUpdated` reason when present).
-fn mailbox_update_failure(payload: &Value, id: &str) -> ErrorData {
-    let reason = payload
-        .get("notUpdated")
-        .and_then(|n| n.get(id))
-        .map(std::string::ToString::to_string)
-        .or_else(|| {
-            payload
-                .get("notUpdated")
-                .map(std::string::ToString::to_string)
-        })
-        .unwrap_or_else(|| "Mailbox/set updated nothing".to_owned());
-    ErrorData::internal_error(format!("update mailbox failed: {reason}"), None)
-}
-
-/// Build an error from a `Mailbox/set` that failed to destroy `id` (surfacing
-/// the per-id `notDestroyed` reason when present).
-fn mailbox_destroy_failure(payload: &Value, id: &str) -> ErrorData {
-    let reason = payload
-        .get("notDestroyed")
-        .and_then(|n| n.get(id))
-        .map(std::string::ToString::to_string)
-        .or_else(|| {
-            payload
-                .get("notDestroyed")
-                .map(std::string::ToString::to_string)
-        })
-        .unwrap_or_else(|| "Mailbox/set destroyed nothing".to_owned());
-    ErrorData::internal_error(format!("delete mailbox failed: {reason}"), None)
+/// The error for the mailbox `key` that a `Mailbox/set` lists in `refused`.
+fn refused_change(payload: &Value, refused: &str, key: &str) -> ErrorData {
+    let error = &payload[refused][key];
+    let reason = match error["type"].as_str() {
+        Some("notFound") => "no such mailbox; take the id from list_mailboxes".to_owned(),
+        Some("mailboxHasChild") => {
+            "nothing was deleted: the mailbox contains other mailboxes; delete those first"
+                .to_owned()
+        }
+        Some("mailboxHasEmail") => {
+            "nothing was deleted: the mailbox contains emails; move or delete them first".to_owned()
+        }
+        Some("alreadyExists") => error["existingId"].as_str().map_or_else(
+            || "there is a mailbox with this name already".to_owned(),
+            |id| format!("there is a mailbox with this name already, its id is {id}"),
+        ),
+        Some("invalidProperties") if error["properties"] == json!(["parentId"]) => {
+            "parent_id is no mailbox; take the id from list_mailboxes".to_owned()
+        }
+        Some(kind) => format!(
+            "the mail server refused this ({kind}): {}",
+            error["description"].as_str().unwrap_or("no reason given")
+        ),
+        None => "the mail server did not confirm this; check with list_mailboxes".to_owned(),
+    };
+    ErrorData::invalid_params(reason, None)
 }
 
 #[cfg(test)]
@@ -478,16 +464,23 @@ mod tests {
     }
 
     #[test]
-    fn destroy_failure_surfaces_reason() {
-        let p = json!({ "notDestroyed": { "mb1": { "type": "mailboxHasChild" } } });
-        let e = mailbox_destroy_failure(&p, "mb1");
-        assert!(e.message.contains("mailboxHasChild"));
-    }
-
-    #[test]
-    fn create_failure_surfaces_reason() {
-        let p = json!({ "notCreated": { "m": { "type": "invalidProperties" } } });
-        let e = mailbox_create_failure(&p);
-        assert!(e.message.contains("invalidProperties"));
+    fn a_refused_change_says_what_to_do() {
+        for (error, text) in [
+            (json!({ "type": "mailboxHasChild" }), "delete those first"),
+            (
+                json!({ "type": "alreadyExists", "existingId": "ch" }),
+                "its id is ch",
+            ),
+            (
+                json!({ "type": "invalidProperties", "properties": ["parentId"] }),
+                "parent_id is no mailbox",
+            ),
+            (json!({ "type": "overQuota" }), "overQuota"),
+            (Value::Null, "check with list_mailboxes"),
+        ] {
+            let payload = json!({ "notCreated": { "m": error } });
+            let message = refused_change(&payload, "notCreated", "m").message;
+            assert!(message.contains(text), "{message}");
+        }
     }
 }

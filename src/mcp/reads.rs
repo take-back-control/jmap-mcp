@@ -665,11 +665,12 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
             super::refuse_unknown_mailbox(&resps)?;
-            let list = resps
+            let mut list = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Mailbox/get")
                 .and_then(|(_, p, _)| p.get("list").and_then(Value::as_array).cloned())
                 .unwrap_or_default();
+            list.sort_by_cached_key(super::mailbox_order);
             let mut total_unread: u64 = 0;
             let mailboxes: Vec<UnreadMailbox> = list
                 .iter()

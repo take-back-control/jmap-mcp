@@ -263,6 +263,19 @@ impl JmapMcpService {
 
 // ----- helper fns (module-level) -----
 
+/// Inbox, the other special mailboxes, the rest by name. Stalwart lists them in
+/// a different order each time.
+fn mailbox_order(mailbox: &Value) -> (u8, u64, String) {
+    let group = match mailbox["role"].as_str() {
+        Some("inbox") => 0,
+        Some(_) => 1,
+        None => 2,
+    };
+    let name = mailbox["name"].as_str().unwrap_or_default();
+    let order = mailbox["sortOrder"].as_u64().unwrap_or_default();
+    (group, order, name.to_lowercase())
+}
+
 pub fn identity_from_ctx(ctx: &RequestContext<RoleServer>) -> Option<AuthenticatedIdentity> {
     let parts = ctx.extensions.get::<http::request::Parts>()?;
     parts.extensions.get::<AuthenticatedIdentity>().cloned()
@@ -1264,9 +1277,10 @@ impl JmapMcpService {
                 .account_id(&token.header_value())
                 .await
                 .map_err(map_jmap_err)?;
-            let list = self
+            let mut list = self
                 .all_mailboxes(&token.header_value(), &account_id)
                 .await?;
+            list.sort_by_cached_key(mailbox_order);
             let mailboxes: Vec<MailboxSummary> = list
                 .iter()
                 .filter_map(|m| {
