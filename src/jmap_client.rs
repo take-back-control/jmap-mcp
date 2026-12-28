@@ -196,12 +196,12 @@ impl JmapClient {
         if let Some(s) = self.session_lookup(&key) {
             return Ok(s);
         }
-        let resp = self
-            .http
-            .get(&self.discovery_url)
-            .header(reqwest::header::AUTHORIZATION, token)
-            .send()
-            .await?;
+        let resp = crate::upstream::send(
+            self.http
+                .get(&self.discovery_url)
+                .header(reqwest::header::AUTHORIZATION, token),
+        )
+        .await?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             self.evict(token);
@@ -258,13 +258,13 @@ impl JmapClient {
             .collect();
         let body = json!({ "using": using, "methodCalls": calls });
 
-        let resp = self
-            .http
-            .post(&session.api_url)
-            .header(reqwest::header::AUTHORIZATION, token)
-            .json(&body)
-            .send()
-            .await?;
+        let resp = crate::upstream::send(
+            self.http
+                .post(&session.api_url)
+                .header(reqwest::header::AUTHORIZATION, token)
+                .json(&body),
+        )
+        .await?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             self.evict(token);
@@ -340,12 +340,12 @@ impl JmapClient {
             content_type,
             name,
         );
-        let resp = self
-            .http
-            .get(&url)
-            .header(reqwest::header::AUTHORIZATION, token)
-            .send()
-            .await?;
+        let resp = crate::upstream::send(
+            self.http
+                .get(&url)
+                .header(reqwest::header::AUTHORIZATION, token),
+        )
+        .await?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             self.evict(token);
@@ -380,14 +380,14 @@ impl JmapClient {
             .mail_account_id()
             .ok_or_else(|| JmapError::Parse("session has no primary mail account".into()))?;
         let url = session.upload_url.replace("{accountId}", account_id);
-        let resp = self
-            .http
-            .post(&url)
-            .header(reqwest::header::AUTHORIZATION, token)
-            .header(reqwest::header::CONTENT_TYPE, content_type)
-            .body(bytes)
-            .send()
-            .await?;
+        let resp = crate::upstream::send(
+            self.http
+                .post(&url)
+                .header(reqwest::header::AUTHORIZATION, token)
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(bytes),
+        )
+        .await?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             self.evict(token);
