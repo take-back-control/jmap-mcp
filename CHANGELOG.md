@@ -7,13 +7,14 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ### Changed
 
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
-- `forward_email` gives the date of the original.
+- `forward_email` gives the date of the original, when it has a valid one.
 - `send_email_with_attachments` takes `in_reply_to`, so an answer can carry a file.
 
 ### Fixed
 
 - A folder made with `create_mailbox` shows up in mail apps. Before, it was not subscribed, and most apps hide such folders.
 - `move_to_mailbox` and `copy_to_mailbox` say that the target mailbox does not exist, and a refused address such as `Bob <bob@…>` is answered with the form to use.
+- `in_reply_to` takes every `message_id` that `get_email_headers` returns, also one without an `@`, and the answer carries `References`, which some mail programs need to show it in the conversation.
 
 ## [0.8.0] - 2026-12-28
 

@@ -172,7 +172,12 @@ pub fn message_id(input: &str) -> Result<String, ErrorData> {
         .strip_prefix('<')
         .and_then(|s| s.strip_suffix('>'))
         .unwrap_or(id);
-    bare_address(id).map_err(|_| invalid("in_reply_to must be one complete Message-ID"))?;
+    // Some programs write ids without an `@` or with odd characters.
+    if id.is_empty() || id.contains(['<', '>']) || id.chars().any(char::is_control) {
+        return Err(invalid(
+            "in_reply_to must be one `message_id` from get_email_headers. Nothing was sent or saved",
+        ));
+    }
     Ok(id.to_owned())
 }
 

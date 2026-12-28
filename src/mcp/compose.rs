@@ -60,8 +60,8 @@ pub struct SendWithAttachmentsParams {
     pub subject: String,
     /// Plain-text body.
     pub body_text: String,
-    /// `message_id` of the email this one answers (see `get_email_headers`), so that it joins
-    /// the conversation.
+    /// `message_id` of the email this one answers (see `get_email_headers`). Keep its subject,
+    /// with `Re: ` in front, or it may not join the conversation.
     #[serde(default)]
     pub in_reply_to: Option<String>,
     /// Files to attach. Each is base64-decoded and uploaded as a JMAP blob.
@@ -243,6 +243,11 @@ impl JmapMcpService {
                 ));
             }
             let in_reply_to = params.in_reply_to.as_deref().map(message_id).transpose()?;
+            let address = |e: &String| json!({ "email": e });
+            let to_addrs: Vec<Value> = params.to.iter().map(address).collect();
+            let cc_addrs: Vec<Value> = params.cc.iter().map(address).collect();
+            refuse_non_addresses(&json!({ "to": to_addrs, "cc": cc_addrs }))?;
+            let files = decoded(&params.attachments)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
                 .jmap
@@ -266,18 +271,9 @@ impl JmapMcpService {
                 )
                 .await?;
 
-            // Decode + upload each attachment, collecting blob ids.
             let mut attachment_ids = Vec::with_capacity(params.attachments.len());
             let mut attachment_objs = Vec::with_capacity(params.attachments.len());
-            for att in &params.attachments {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(att.body_base64.as_bytes())
-                    .map_err(|e| {
-                        ErrorData::invalid_params(
-                            format!("attachment {}: invalid base64: {e}", att.filename),
-                            None,
-                        )
-                    })?;
+            for (att, bytes) in params.attachments.iter().zip(files) {
                 let blob = self
                     .jmap
                     .upload_blob(&token.header_value(), bytes, &att.mime_type)
@@ -291,9 +287,6 @@ impl JmapMcpService {
                 }));
                 attachment_ids.push(blob.blob_id);
             }
-
-            let to_addrs: Vec<Value> = params.to.iter().map(|e| json!({ "email": e })).collect();
-            let cc_addrs: Vec<Value> = params.cc.iter().map(|e| json!({ "email": e })).collect();
 
             let mut email_obj = json!({
                 "mailboxIds": { drafts.clone(): true },
@@ -310,6 +303,7 @@ impl JmapMcpService {
             }
             if let Some(answered) = in_reply_to {
                 email_obj["inReplyTo"] = json!([answered]);
+                email_obj["references"] = json!([answered]);
             }
 
             let (email_id, submission_id, recipients) = self
@@ -1014,13 +1008,36 @@ fn refuse_non_addresses(email: &Value) -> Result<(), ErrorData> {
     if wrong.is_empty() {
         return Ok(());
     }
+    let wrong = wrong.join(", ");
+    let hint = if wrong.contains('<') {
+        ". Give the address alone, without a name"
+    } else {
+        ""
+    };
     Err(ErrorData::invalid_params(
-        format!(
-            "not an email address: {}. Nothing was sent. Give each address alone, without a name",
-            wrong.join(", ")
-        ),
+        format!("not an email address: {wrong}. Nothing was sent{hint}"),
         None,
     ))
+}
+
+/// The content of every file, before the first one is uploaded.
+fn decoded(files: &[AttachmentInput]) -> Result<Vec<Vec<u8>>, ErrorData> {
+    files
+        .iter()
+        .map(|file| {
+            base64::engine::general_purpose::STANDARD
+                .decode(file.body_base64.as_bytes())
+                .map_err(|error| {
+                    ErrorData::invalid_params(
+                        format!(
+                            "attachment {}: invalid base64: {error}. Nothing was sent",
+                            file.filename
+                        ),
+                        None,
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Reads a `deliveryStatus` (RFC 8621 §7), `None` when the server gave none.

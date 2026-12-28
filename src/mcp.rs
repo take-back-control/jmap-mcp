@@ -1045,8 +1045,8 @@ pub struct SendEmailParams {
     // Not sanitised: the calling agent writes it, not an outside sender.
     #[serde(default)]
     pub body_html: Option<String>,
-    /// Optional single Message-ID this email is replying to (sets
-    /// In-Reply-To); surrounding angle brackets are removed.
+    /// `message_id` of the email this one answers (see `get_email_headers`). Keep its subject,
+    /// with `Re: ` in front, or it may not join the conversation.
     #[serde(default)]
     pub in_reply_to: Option<String>,
 }
@@ -1096,7 +1096,9 @@ fn build_email_object(
         email_obj["bcc"] = Value::Array(bcc_addrs);
     }
     if let Some(irt) = &params.in_reply_to {
-        email_obj["inReplyTo"] = json!([compose::message_id(irt)?]);
+        let answered = json!([compose::message_id(irt)?]);
+        email_obj["references"] = answered.clone();
+        email_obj["inReplyTo"] = answered;
     }
     Ok(email_obj)
 }
@@ -1990,7 +1992,18 @@ mod tests {
                 json!(["abc@example.com"])
             );
         }
-        assert!(build("<a@x.test> <b@x.test>").is_err());
+        for odd in ["no-at-sign", "a@b@c.test", "a;b,c@x.test"] {
+            let email = build(&format!("<{odd}>")).unwrap();
+            assert_eq!(email["references"], json!([odd]));
+        }
+        for wrong in [
+            "<a@x.test> <b@x.test>",
+            "",
+            "<>",
+            "a@x.test\r\nBcc: b@x.test",
+        ] {
+            assert!(build(wrong).is_err(), "{wrong}");
+        }
     }
 
     /// Both bodies go out with distinct part ids, `textBody` naming the plain
