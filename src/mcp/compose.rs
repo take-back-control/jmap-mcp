@@ -60,8 +60,8 @@ pub struct SendWithAttachmentsParams {
     pub subject: String,
     /// Plain-text body.
     pub body_text: String,
-    /// `message_id` of the email this one answers (see `get_email_headers`). Keep its subject,
-    /// with `Re: ` in front, or it may not join the conversation.
+    /// Id of the email this one answers; a `message_id` from `get_email_headers` works too.
+    /// Keep its subject, with `Re: ` in front, or it may not join the conversation.
     #[serde(default)]
     pub in_reply_to: Option<String>,
     /// Files to attach. Each is base64-decoded and uploaded as a JMAP blob.
@@ -150,7 +150,7 @@ pub struct SaveDraftParams {
     pub subject: String,
     /// Plain-text body up to 512 KiB after CRLF-to-LF normalization; LF/tab are the only controls accepted.
     pub body: String,
-    /// Optional single reply Message-ID; surrounding angle brackets are removed.
+    /// Id of the email this one answers; a `message_id` from `get_email_headers` works too.
     #[serde(default)]
     pub in_reply_to: Option<String>,
 }
@@ -242,7 +242,6 @@ impl JmapMcpService {
                     None,
                 ));
             }
-            let in_reply_to = params.in_reply_to.as_deref().map(message_id).transpose()?;
             let address = |e: &String| json!({ "email": e });
             let to_addrs: Vec<Value> = params.to.iter().map(address).collect();
             let cc_addrs: Vec<Value> = params.cc.iter().map(address).collect();
@@ -268,6 +267,14 @@ impl JmapMcpService {
                     Some(&params.from),
                     &[],
                     session_email.as_deref(),
+                )
+                .await?;
+
+            let answered = self
+                .answered(
+                    &token.header_value(),
+                    &account_id,
+                    params.in_reply_to.as_deref(),
                 )
                 .await?;
 
@@ -301,10 +308,7 @@ impl JmapMcpService {
             if !cc_addrs.is_empty() {
                 email_obj["cc"] = Value::Array(cc_addrs);
             }
-            if let Some(answered) = in_reply_to {
-                email_obj["inReplyTo"] = json!([answered]);
-                email_obj["references"] = json!([answered]);
-            }
+            answered.join(&mut email_obj);
 
             let (email_id, submission_id, recipients) = self
                 .submit_email(
@@ -316,6 +320,8 @@ impl JmapMcpService {
                     email_obj,
                 )
                 .await?;
+            self.mark_answered(&token.header_value(), &account_id, &answered)
+                .await;
 
             structured_result(&SendWithAttachmentsResult {
                 email_id,
@@ -452,13 +458,6 @@ impl JmapMcpService {
                 format!("Re: {parent_subject}")
             };
 
-            let parent_message_id = parent
-                .get("messageId")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-
             let mut email_obj = json!({
                 "mailboxIds": { drafts.clone(): true },
                 "keywords": { "$draft": true, "$seen": true },
@@ -471,17 +470,7 @@ impl JmapMcpService {
             if !cc_objs.is_empty() {
                 email_obj["cc"] = Value::Array(cc_objs);
             }
-            if let Some(mid) = &parent_message_id {
-                email_obj["inReplyTo"] = json!([mid]);
-                // references = parent references + parent messageId.
-                let mut references: Vec<Value> = parent
-                    .get("references")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                references.push(Value::String(mid.clone()));
-                email_obj["references"] = Value::Array(references);
-            }
+            Answered::email(&parent, &eid).join(&mut email_obj);
 
             let to = sanitize_external_list(addrs(&email_obj, "to"));
             let cc = sanitize_external_list(addrs(&email_obj, "cc"));
@@ -933,6 +922,53 @@ impl JmapMcpService {
         }
     }
 
+    /// The email that `in_reply_to` names, by its id or by its `message_id`.
+    pub(super) async fn answered(
+        &self,
+        token: &str,
+        account_id: &str,
+        in_reply_to: Option<&str>,
+    ) -> Result<Answered, ErrorData> {
+        let Some(given) = in_reply_to else {
+            return Ok(Answered::default());
+        };
+        let id = message_id(given)?;
+        // A `message_id` without `@` is taken in its angle brackets.
+        if id.contains('@') || given.trim().starts_with('<') {
+            return Ok(Answered {
+                references: vec![json!(id)],
+                message_id: Some(id),
+                email_id: None,
+            });
+        }
+        let unknown = || {
+            ErrorData::invalid_params(
+                "in_reply_to: no email has this id. Nothing was sent or saved. Give the `id` of \
+                 the email to answer, or its `message_id` from get_email_headers",
+                None,
+            )
+        };
+        // Other characters are in no JMAP id, and the server would refuse the whole call.
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(unknown());
+        }
+        let email = self
+            .find_email(token, account_id, &id, &["messageId", "references"])
+            .await?
+            .ok_or_else(unknown)?;
+        Ok(Answered::email(&email, &id))
+    }
+
+    pub(super) async fn mark_answered(&self, token: &str, account_id: &str, answered: &Answered) {
+        if let Some(email_id) = &answered.email_id {
+            self.mark_done(token, account_id, email_id, "$answered")
+                .await;
+        }
+    }
+
     /// Fetch a single email by id with the requested properties.
     async fn get_email(
         &self,
@@ -941,6 +977,18 @@ impl JmapMcpService {
         email_id: &str,
         properties: &[&str],
     ) -> Result<Value, ErrorData> {
+        self.find_email(token, account_id, email_id, properties)
+            .await?
+            .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))
+    }
+
+    async fn find_email(
+        &self,
+        token: &str,
+        account_id: &str,
+        email_id: &str,
+        properties: &[&str],
+    ) -> Result<Option<Value>, ErrorData> {
         let resps = self
             .jmap
             .call(
@@ -960,15 +1008,46 @@ impl JmapMcpService {
             )
             .await
             .map_err(map_jmap_err)?;
-        resps
+        Ok(resps
             .into_iter()
             .find(|(n, _, _)| n == "Email/get")
-            .and_then(|(_, p, _)| list_of(p)?.into_iter().next())
-            .ok_or_else(|| ErrorData::invalid_params("email_id: not found", None))
+            .and_then(|(_, p, _)| list_of(p)?.into_iter().next()))
     }
 }
 
 // ----- module-level helpers -----
+
+/// The email that a new one answers, if any.
+#[derive(Default)]
+pub(super) struct Answered {
+    /// Missing when the email has none.
+    message_id: Option<String>,
+    references: Vec<Value>,
+    /// Known when it was named by its id.
+    email_id: Option<String>,
+}
+
+impl Answered {
+    /// From its `messageId` and `references`.
+    fn email(email: &Value, id: &str) -> Self {
+        let message_id = email["messageId"][0].as_str().map(ToOwned::to_owned);
+        let mut references = email["references"].as_array().cloned().unwrap_or_default();
+        references.extend(message_id.clone().map(Value::String));
+        Self {
+            message_id,
+            references,
+            email_id: Some(id.to_owned()),
+        }
+    }
+
+    /// Puts `email` into the conversation.
+    pub(super) fn join(&self, email: &mut Value) {
+        if let Some(message_id) = &self.message_id {
+            email["inReplyTo"] = json!([message_id]);
+            email["references"] = json!(self.references);
+        }
+    }
+}
 
 /// One plain address, written only with characters and lengths Stalwart takes.
 /// It drops any other recipient without a word. Spaces around it are fine.

@@ -180,7 +180,7 @@ pub fn message_id(input: &str) -> Result<String, ErrorData> {
     let is_list = id.contains(' ') && !id.contains('"') && id.matches('@').count() > 1;
     if id.is_empty() || is_list || id.contains(['<', '>']) || id.chars().any(char::is_control) {
         return Err(invalid(
-            "in_reply_to must be one `message_id` from get_email_headers. Nothing was sent or saved",
+            "in_reply_to must be the `id` of one email, or its `message_id` from get_email_headers. Nothing was sent or saved",
         ));
     }
     Ok(id.to_owned())
@@ -660,16 +660,15 @@ pub(super) async fn save(
     }
     let body = normalize_body(&params.body)?;
     let subject = normalize_subject(&params.subject)?;
-    let reply = params.in_reply_to.as_deref().map(message_id).transpose()?;
     let (account, drafts, _) = context(service, token).await?;
     let from = service
         .resolve_submission_identity(token, &account, Some(&params.from), &[], session_email)
         .await?;
     let mut email = json!({"mailboxIds":{drafts.clone():true},"keywords":{"$draft":true,"$seen":true},"from":[from.header()],"to":params.to.iter().map(|e|json!({"email":e})).collect::<Vec<_>>(),"subject":subject,"bodyValues":{"b":{"value":body,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
-    if let Some(reply) = reply {
-        email["references"] = json!([reply]);
-        email["inReplyTo"] = json!([reply]);
-    }
+    service
+        .answered(token, &account, params.in_reply_to.as_deref())
+        .await?
+        .join(&mut email);
     let id = create(service, token, &account, &email, None, None).await?;
     let snapshot = snapshots(service, token, &account, &[&id])
         .await

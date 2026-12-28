@@ -975,6 +975,24 @@ fn attachment_texts(email: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|text| text.and_then(Value::as_str))
 }
 
+fn attachment_summaries(email: &Value) -> Vec<AttachmentSummary> {
+    let text = |att: &Value, key: &str| {
+        str_field(att, key).map(|value| crate::content_sandbox::sanitize_external_text(&value))
+    };
+    email
+        .get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|att| AttachmentSummary {
+            blob_id: str_field(att, "blobId"),
+            name: text(att, "name"),
+            content_type: text(att, "type"),
+            size: att.get("size").and_then(Value::as_u64),
+        })
+        .collect()
+}
+
 const fn capped_email_limit(limit: u32) -> u32 {
     if limit > MAX_EMAIL_LIMIT {
         MAX_EMAIL_LIMIT
@@ -1128,8 +1146,8 @@ pub struct SendEmailParams {
     // Not sanitised: the calling agent writes it, not an outside sender.
     #[serde(default)]
     pub body_html: Option<String>,
-    /// `message_id` of the email this one answers (see `get_email_headers`). Keep its subject,
-    /// with `Re: ` in front, or it may not join the conversation.
+    /// Id of the email this one answers; a `message_id` from `get_email_headers` works too.
+    /// Keep its subject, with `Re: ` in front, or it may not join the conversation.
     #[serde(default)]
     pub in_reply_to: Option<String>,
 }
@@ -1177,11 +1195,6 @@ fn build_email_object(
     }
     if !bcc_addrs.is_empty() {
         email_obj["bcc"] = Value::Array(bcc_addrs);
-    }
-    if let Some(irt) = &params.in_reply_to {
-        let answered = json!([compose::message_id(irt)?]);
-        email_obj["references"] = answered.clone();
-        email_obj["inReplyTo"] = answered;
     }
     Ok(email_obj)
 }
@@ -1594,24 +1607,7 @@ impl JmapMcpService {
                     .chain(raw_subject.as_deref())
                     .chain(attachment_texts(&email)),
             );
-            let attachments = email
-                .get("attachments")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|att| AttachmentSummary {
-                            blob_id: str_field(att, "blobId"),
-                            name: str_field(att, "name").map(|value| {
-                                crate::content_sandbox::sanitize_external_text(&value)
-                            }),
-                            content_type: str_field(att, "type").map(|value| {
-                                crate::content_sandbox::sanitize_external_text(&value)
-                            }),
-                            size: att.get("size").and_then(Value::as_u64),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let attachments = attachment_summaries(&email);
             structured_result(&ReadEmailResult {
                 id: params.email_id.clone(),
                 from: sanitize_external_list(raw_from),
@@ -1704,7 +1700,15 @@ impl JmapMcpService {
                 )
                 .await?;
 
-            let email_obj = build_email_object(&params, &drafts, &from.header())?;
+            let mut email_obj = build_email_object(&params, &drafts, &from.header())?;
+            let answered = self
+                .answered(
+                    &token.header_value(),
+                    &account_id,
+                    params.in_reply_to.as_deref(),
+                )
+                .await?;
+            answered.join(&mut email_obj);
 
             let (email_id, submission_id, recipients) = self
                 .submit_email(
@@ -1716,6 +1720,8 @@ impl JmapMcpService {
                     email_obj,
                 )
                 .await?;
+            self.mark_answered(&token.header_value(), &account_id, &answered)
+                .await;
 
             structured_result(&SendEmailResult {
                 email_id,
@@ -2060,21 +2066,12 @@ mod tests {
 
     /// JMAP carries Message-IDs without their angle brackets.
     #[test]
-    fn in_reply_to_is_normalised_like_in_save_draft() {
-        let build = |irt: &str| {
-            let mut params = send_params("t", None);
-            params.in_reply_to = Some(irt.to_owned());
-            build_email_object(&params, "d", &json!({ "email": "a@b.test" }))
-        };
+    fn a_message_id_loses_its_angle_brackets() {
         for given in ["<abc@example.com>", " abc@example.com "] {
-            assert_eq!(
-                build(given).unwrap()["inReplyTo"],
-                json!(["abc@example.com"])
-            );
+            assert_eq!(compose::message_id(given).unwrap(), "abc@example.com");
         }
         for odd in ["no-at-sign", "a@b@c.test", "a;b,c@x.test"] {
-            let email = build(&format!("<{odd}>")).unwrap();
-            assert_eq!(email["references"], json!([odd]));
+            assert_eq!(compose::message_id(&format!("<{odd}>")).unwrap(), odd);
         }
         for wrong in [
             "<a@x.test> <b@x.test>",
@@ -2083,7 +2080,7 @@ mod tests {
             "<>",
             "a@x.test\r\nBcc: b@x.test",
         ] {
-            assert!(build(wrong).is_err(), "{wrong}");
+            assert!(compose::message_id(wrong).is_err(), "{wrong}");
         }
     }
 

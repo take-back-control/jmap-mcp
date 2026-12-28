@@ -134,6 +134,7 @@ pub struct ThreadEmail {
     /// `body_text` is only the start of a longer text. All of them together
     /// have at most 256 KiB; `read_email` returns that much of one.
     pub body_truncated: bool,
+    pub attachments: Vec<AttachmentSummary>,
     /// Heuristic flag: the body looks like a prompt-injection attempt.
     pub suspicious: bool,
     pub untrusted_content: bool,
@@ -488,7 +489,7 @@ impl JmapMcpService {
     /// Read the newest emails in a thread (sandboxed bodies), newest-first.
     #[tool(
         description = "Read the newest emails in a thread (default 20, at most 50) by thread id, \
-                       with plain-text bodies; `total` counts all. All bodies together have at most \
+                       with plain-text bodies and attachment metadata; `total` counts all. All bodies together have at most \
                        256 KiB; `body_truncated` says when one was cut, `read_email` reads more of it. `reply_to` is where \
                        `reply_email` sends the answer when it is not empty. \
                        SECURITY: each `body_text` wraps message text in \
@@ -553,7 +554,7 @@ impl JmapMcpService {
                         json!({
                             "accountId": account_id,
                             "ids": newest,
-                            "properties": ["from","replyTo","to","cc","subject","receivedAt","textBody","bodyValues"],
+                            "properties": ["from","replyTo","to","cc","subject","receivedAt","textBody","bodyValues","attachments"],
                             "fetchTextBodyValues": true,
                             "maxBodyValueBytes": MAX_BODY_VALUE_BYTES
                         }),
@@ -614,8 +615,10 @@ impl JmapMcpService {
                                     .chain(&raw_to)
                                     .chain(&raw_cc)
                                     .map(String::as_str)
-                                    .chain(raw_subject.as_deref()),
+                                    .chain(raw_subject.as_deref())
+                                    .chain(attachment_texts(e)),
                             ),
+                        attachments: attachment_summaries(e),
                         untrusted_content: true,
                     }
                 })

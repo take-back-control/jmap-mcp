@@ -789,11 +789,6 @@ fn batch_email(email: &Value, id: &str, max_body_bytes: usize) -> BatchEmail {
         Some(id),
         &raw_body,
     );
-    let attachments_raw: Vec<&Value> = email
-        .get("attachments")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().collect())
-        .unwrap_or_default();
     let envelope_suspicious = external_texts_suspicious(
         raw_from
             .iter()
@@ -817,17 +812,7 @@ fn batch_email(email: &Value, id: &str, max_body_bytes: usize) -> BatchEmail {
         keywords: keywords_of(email),
         body_text: verdict.wrapped,
         body_truncated: cut_here || text_body_server_truncated(email),
-        attachments: attachments_raw
-            .iter()
-            .map(|att| AttachmentSummary {
-                blob_id: str_field(att, "blobId"),
-                name: str_field(att, "name")
-                    .map(|n| crate::content_sandbox::sanitize_external_text(&n)),
-                content_type: str_field(att, "type")
-                    .map(|t| crate::content_sandbox::sanitize_external_text(&t)),
-                size: att.get("size").and_then(Value::as_u64),
-            })
-            .collect(),
+        attachments: attachment_summaries(email),
         suspicious: verdict.suspicious || converted_html_suspicious(email) || envelope_suspicious,
         untrusted_content: true,
     }

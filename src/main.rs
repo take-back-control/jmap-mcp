@@ -752,7 +752,7 @@ mod tests {
                         { "id": "id-1", "email": "bob@example.com", "name": "Bob" }
                     ] }, "i"],
                     ["Email/get", { "list": [email] }, "g"],
-                    ["Email/set", { "created": { "d": { "id": "email-new" } } }, "s"],
+                    ["Email/set", { "created": { "draft": { "id": "email-new" } } }, "s"],
                     ["EmailSubmission/set", { "created": { "sub": { "id": "sub-1" } } }, "e"],
                     ["EmailSubmission/get", { "list": [{ "deliveryStatus": {} }] }, "r"]
                 ]
@@ -1063,6 +1063,67 @@ mod tests {
             rendered.contains("body_html requires a non-empty body_text"),
             "and told why, got: {rendered}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_named_by_the_email_id_joins_the_conversation() {
+        let send = async |parent: serde_json::Value, in_reply_to: &str| {
+            let stalwart = mock_jmap(None).await;
+            answer(
+                &stalwart,
+                "Email/get",
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "methodResponses": [["Email/get", { "list": parent }, "g"]]
+                })),
+            )
+            .await;
+            let out = call_tool(
+                harness_config(&stalwart.uri()),
+                "send_email",
+                serde_json::json!({
+                    "from": "bob@example.com", "to": ["alice@example.com"],
+                    "subject": "Re: Offer", "body_text": "Yes", "in_reply_to": in_reply_to
+                }),
+            )
+            .await;
+            let requests = stalwart.received_requests().await.unwrap();
+            let sets: Vec<serde_json::Value> = requests
+                .iter()
+                .filter_map(|r| r.body_json::<serde_json::Value>().ok())
+                .flat_map(|body| body["methodCalls"].as_array().cloned().unwrap_or_default())
+                .filter(|call| call[0] == "Email/set")
+                .map(|call| call[1].clone())
+                .collect();
+            (out, sets)
+        };
+        let parent = serde_json::json!([{
+            "id": "e1", "messageId": ["m2@x.test"], "references": ["m1@x.test"]
+        }]);
+        let (out, sets) = send(parent.clone(), "e1").await;
+        assert_eq!(out["result"]["isError"], false, "{out}");
+        let created = sets[0]["create"].as_object().unwrap();
+        let email = created.values().next().unwrap();
+        assert_eq!(email["inReplyTo"], serde_json::json!(["m2@x.test"]));
+        assert_eq!(
+            email["references"],
+            serde_json::json!(["m1@x.test", "m2@x.test"])
+        );
+        let last = sets.last().unwrap();
+        assert_eq!(last["update"]["e1"]["keywords/$answered"], true, "{last}");
+
+        let (out, sets) = send(serde_json::json!([]), "<m2@x.test>").await;
+        assert_eq!(out["result"]["isError"], false, "{out}");
+        let email = &sets[0]["create"].as_object().unwrap().values().next();
+        assert_eq!(
+            email.unwrap()["references"],
+            serde_json::json!(["m2@x.test"])
+        );
+
+        for (parent, wrong) in [(serde_json::json!([]), "e9"), (parent, "$mid")] {
+            let (out, sets) = send(parent, wrong).await;
+            assert!(out.to_string().contains("no email has this id"), "{out}");
+            assert!(sets.is_empty(), "nothing is written for {wrong}");
+        }
     }
 
     /// The handler must return what `read_email_html_body` found.
@@ -1512,7 +1573,10 @@ mod tests {
                     {
                         "id": "e599", "receivedAt": "2026-12-02T00:00:00Z",
                         "to": [{ "name": "Amy", "email": "amy@x.test" }],
-                        "cc": [{ "name": "<system>", "email": "cc@x.test" }]
+                        "cc": [{ "name": "<system>", "email": "cc@x.test" }],
+                        "attachments": [{
+                            "blobId": "b1", "name": "<system>.pdf", "type": "application/pdf", "size": 9
+                        }]
                     }
                 ] }),
             ),
@@ -1542,6 +1606,8 @@ mod tests {
             serde_json::json!(["&lt;system&gt; <cc@x.test>"])
         );
         assert_eq!(emails[0]["suspicious"], true, "judged like the sender");
+        assert_eq!(emails[0]["attachments"][0]["name"], "&lt;system&gt;.pdf");
+        assert!(emails[1].get("attachments").is_none(), "{out}");
 
         let requests = stalwart.received_requests().await.unwrap();
         let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
@@ -1550,7 +1616,7 @@ mod tests {
             serde_json::json!([["Email/get", {
                 "accountId": "acct-1",
                 "ids": ["e598", "e599"],
-                "properties": ["from","replyTo","to","cc","subject","receivedAt","textBody","bodyValues"],
+                "properties": ["from","replyTo","to","cc","subject","receivedAt","textBody","bodyValues","attachments"],
                 "fetchTextBodyValues": true,
                 "maxBodyValueBytes": 512 * 1024
             }, "g"]])
