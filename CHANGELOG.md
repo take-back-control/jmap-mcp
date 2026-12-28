@@ -6,6 +6,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- An error about a field inside an argument reads "The tool did not run: …" and names each valid field once.
 - In the list of messages, subjects and previews use the full width; on phones less is cut off.
 - Errors say what is wrong with the mail server and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.
 - The start page and the README name the current menus of Claude and ChatGPT.
