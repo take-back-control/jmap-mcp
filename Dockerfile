@@ -51,6 +51,9 @@ WORKDIR /app
 COPY --from=builder /build/target/release/jmap-mcp /app/jmap-mcp
 
 # Non-root by default (distroless `nonroot`, UID 65532).
+# With a memory pool per thread, glibc keeps several times what a large answer needed.
+ENV MALLOC_ARENA_MAX=1
+
 USER nonroot:nonroot
 
 EXPOSE 3000

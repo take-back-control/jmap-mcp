@@ -35,7 +35,7 @@ const MAX_PARSED_BYTES: usize = 128 * 1024 * 1024;
 /// An answer that outgrows this waits for one of [`LARGE_ANSWERS`] slots, which
 /// it keeps until it is parsed.
 const LARGE_ANSWER_BYTES: usize = 1024 * 1024;
-const LARGE_ANSWERS: usize = 2;
+const LARGE_ANSWERS: usize = 1;
 
 #[derive(Debug, Error)]
 pub enum JmapError {
