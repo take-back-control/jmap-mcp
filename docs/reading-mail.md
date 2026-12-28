@@ -13,7 +13,7 @@ Compact headers, up to 200 per call, each call one JMAP request:
 | argument | required | meaning |
 | --- | --- | --- |
 | `mailbox_id` | no | limit to one mailbox; omit for every mailbox |
-| `received_after` | no | `UTCDate`; mail received **at or after** this instant |
+| `received_after` | no | `UTCDate` or a day; mail received **at or after** this instant |
 | `position` | no | zero-based index for the next page of a `received_after` listing |
 | `limit` | no | headers per call, `1`–`200` (default `100`) |
 | `since_state` | no | the `state` an earlier call returned |
@@ -76,8 +76,8 @@ when you want content.
 | argument | required | meaning |
 | --- | --- | --- |
 | `mailbox_id` | yes | the mailbox to enumerate, as an opaque JMAP Mailbox id |
-| `received_after` | no | `UTCDate`; matches mail received **at or after** this instant |
-| `received_before` | no | `UTCDate`; matches mail received **strictly before** this instant |
+| `received_after` | no | `UTCDate` or a day; matches mail received **at or after** this instant |
+| `received_before` | no | `UTCDate` or a day; matches mail received **strictly before** this instant |
 | `position` | no | zero-based index of the first id (default `0`) |
 | `limit` | no | page size, `1`–`100` (default `50`) |
 | `expected_query_state` | no | drift check; requires `expected_query_fingerprint` |
@@ -91,7 +91,8 @@ the same question.
 Dates are RFC 8620 §1.4 `UTCDate`: `2026-01-31T09:30:00Z`, uppercase `T`,
 literal `Z`, optional fractional second of 1–9 digits. An all-zero fraction
 (`.000Z`), a numeric offset, a naive local time and a leap second are each
-refused with a reason. The value you send is forwarded to the backend verbatim.
+refused with a reason. A day such as `2026-01-31` stands for its first moment in
+UTC; any other value is forwarded to the backend verbatim.
 
 ### Result
 

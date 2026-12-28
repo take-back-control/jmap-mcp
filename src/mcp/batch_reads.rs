@@ -88,7 +88,8 @@ pub struct ListEmailsSinceParams {
     /// mailbox, including Sent, Spam and Trash.
     pub mailbox_id: Option<String>,
     /// Only emails received at or after this JMAP `UTCDate`
-    /// (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`). Inclusive. Also the window used
+    /// (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`), or a day (`YYYY-MM-DD`), which is
+    /// its first moment in UTC. Inclusive. Also the window used
     /// when `since_state` can no longer be resumed, so send it with
     /// `since_state` too.
     pub received_after: Option<String>,

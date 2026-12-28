@@ -42,11 +42,13 @@ pub struct QueryEmailIdsParams {
     pub mailbox_id: String,
     /// Only emails received at or after this JMAP `UTCDate`
     /// (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, at most 9 fractional digits;
-    /// zero-only fractions and leap seconds are rejected). Inclusive.
+    /// zero-only fractions and leap seconds are rejected), or a day
+    /// (`YYYY-MM-DD`), which is its first moment in UTC. Inclusive.
     pub received_after: Option<String>,
     /// Only emails received strictly before this JMAP `UTCDate`
     /// (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, at most 9 fractional digits;
-    /// zero-only fractions and leap seconds are rejected). Exclusive.
+    /// zero-only fractions and leap seconds are rejected), or a day
+    /// (`YYYY-MM-DD`), which is its first moment in UTC. Exclusive.
     pub received_before: Option<String>,
     /// Zero-based index of the first id to return. Defaults to 0.
     pub position: Option<u32>,

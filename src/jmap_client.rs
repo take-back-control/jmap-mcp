@@ -333,7 +333,7 @@ impl JmapClient {
         }
         // An attachment can be a web page itself; then its type says so.
         if crate::upstream::is_web_page(resp.headers())
-            && !content_type.contains("html")
+            && !content_type.to_ascii_lowercase().contains("html")
             && content_type != "application/octet-stream"
         {
             return Err(JmapError::WebPage);
