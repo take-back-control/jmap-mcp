@@ -438,7 +438,13 @@ fn refused_change(payload: &Value, refused: &str, key: &str) -> ErrorData {
             || "there is a mailbox with this name already".to_owned(),
             |id| format!("there is a mailbox with this name already, its id is {id}"),
         ),
-        Some("invalidProperties") if error["properties"] == json!(["parentId"]) => {
+        // The same type is used for folders nested too deeply.
+        Some("invalidProperties")
+            if error["properties"] == json!(["parentId"])
+                && error["description"]
+                    .as_str()
+                    .is_none_or(|text| text.contains("not exist")) =>
+        {
             "parent_id is no mailbox; take the id from list_mailboxes".to_owned()
         }
         Some(kind) => format!(

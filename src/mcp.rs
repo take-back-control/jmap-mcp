@@ -265,7 +265,7 @@ impl JmapMcpService {
 
 /// Inbox, the other special mailboxes, the rest by name. Stalwart lists them in
 /// a different order each time.
-fn mailbox_order(mailbox: &Value) -> (u8, u64, String) {
+fn mailbox_order(mailbox: &Value) -> (u8, u64, String, String) {
     let group = match mailbox["role"].as_str() {
         Some("inbox") => 0,
         Some(_) => 1,
@@ -273,7 +273,8 @@ fn mailbox_order(mailbox: &Value) -> (u8, u64, String) {
     };
     let name = mailbox["name"].as_str().unwrap_or_default();
     let order = mailbox["sortOrder"].as_u64().unwrap_or_default();
-    (group, order, name.to_lowercase())
+    let id = mailbox["id"].as_str().unwrap_or_default();
+    (group, order, name.to_lowercase(), id.to_owned())
 }
 
 pub fn identity_from_ctx(ctx: &RequestContext<RoleServer>) -> Option<AuthenticatedIdentity> {
