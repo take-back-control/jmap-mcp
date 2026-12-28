@@ -435,8 +435,9 @@ pub fn is_role_address(email: &str) -> bool {
 
 /// Decide which of the mailbox's owned addresses to send as.
 ///
-/// Never consults list order — an `Identity/get` list arrives in whatever
-/// order the server chose, and a shared `team@` address may sit first.
+/// List order never decides the address — an `Identity/get` list arrives in
+/// whatever order the server chose, and a shared `team@` address may sit first.
+/// Of several identities with the same address it is the first.
 ///
 /// Priority: explicit `from` → an address in `preferred` (e.g. the address a
 /// message being replied to was delivered to) → the signed-in user. If none
@@ -594,8 +595,8 @@ fn map_jmap_err(e: JmapError) -> ErrorData {
             let text = description.clone().unwrap_or_else(|| e.to_string());
             // Stalwart gives only a position in the request.
             let text = if text.starts_with("invalid JMAP ID") {
-                "an id is not valid; a mailbox is given by its id from list_mailboxes, not by \
-                 its name"
+                "an id is not valid; take it from a list or search tool. A mailbox is given by \
+                 its id from list_mailboxes, not by its name"
                     .to_owned()
             } else {
                 text

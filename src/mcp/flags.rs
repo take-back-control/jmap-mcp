@@ -472,7 +472,9 @@ impl JmapMcpService {
 /// The patch for one keyword, checked as RFC 8621 (section 4.1.1) has it.
 fn keyword_patch(keyword: &str, value: &Value) -> Result<Value, ErrorData> {
     let allowed = |c: char| c.is_ascii_graphic() && !"(){]%*\"\\".contains(c);
-    if keyword.is_empty() || keyword.len() > 255 || !keyword.chars().all(allowed) {
+    // One that another program stored can be removed in any form.
+    let valid = value.is_null() || (keyword.len() <= 255 && keyword.chars().all(allowed));
+    if keyword.is_empty() || !valid {
         return Err(ErrorData::invalid_params(
             format!(
                 "nothing was changed: keyword {keyword:?} must be ASCII without spaces and \
@@ -538,7 +540,7 @@ mod tests {
     fn a_keyword_is_checked_and_escaped() {
         let patch = keyword_patch("a/b~c", &json!(true)).unwrap();
         assert_eq!(patch, json!({ "keywords/a~1b~0c": true }));
-        assert!(keyword_patch("$flagged", &Value::Null).is_ok());
+        assert!(keyword_patch("follow up", &Value::Null).is_ok());
         for wrong in ["", "follow up", "größe", "a*"] {
             assert!(keyword_patch(wrong, &json!(true)).is_err(), "{wrong}");
         }
