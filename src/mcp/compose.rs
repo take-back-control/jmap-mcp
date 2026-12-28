@@ -1030,7 +1030,7 @@ fn decoded(files: &[AttachmentInput]) -> Result<Vec<Vec<u8>>, ErrorData> {
                 .map_err(|error| {
                     ErrorData::invalid_params(
                         format!(
-                            "attachment {}: invalid base64: {error}. Nothing was sent",
+                            "attachment {}: invalid base64 ({error}). Nothing was sent",
                             file.filename
                         ),
                         None,

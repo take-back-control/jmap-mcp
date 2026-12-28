@@ -173,7 +173,8 @@ pub fn message_id(input: &str) -> Result<String, ErrorData> {
         .and_then(|s| s.strip_suffix('>'))
         .unwrap_or(id);
     // Some programs write ids without an `@` or with odd characters.
-    if id.is_empty() || id.contains(['<', '>']) || id.chars().any(char::is_control) {
+    let is_list = id.contains(' ') && !id.contains('"') && id.matches('@').count() > 1;
+    if id.is_empty() || is_list || id.contains(['<', '>']) || id.chars().any(char::is_control) {
         return Err(invalid(
             "in_reply_to must be one `message_id` from get_email_headers. Nothing was sent or saved",
         ));
@@ -662,6 +663,7 @@ pub(super) async fn save(
         .await?;
     let mut email = json!({"mailboxIds":{drafts.clone():true},"keywords":{"$draft":true,"$seen":true},"from":[from.header()],"to":params.to.iter().map(|e|json!({"email":e})).collect::<Vec<_>>(),"subject":subject,"bodyValues":{"b":{"value":body,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
     if let Some(reply) = reply {
+        email["references"] = json!([reply]);
         email["inReplyTo"] = json!([reply]);
     }
     let id = create(service, token, &account, &email, None, None).await?;

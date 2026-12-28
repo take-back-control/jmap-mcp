@@ -1998,6 +1998,7 @@ mod tests {
         }
         for wrong in [
             "<a@x.test> <b@x.test>",
+            "a@x.test b@x.test",
             "",
             "<>",
             "a@x.test\r\nBcc: b@x.test",
