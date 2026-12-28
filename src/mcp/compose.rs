@@ -246,6 +246,10 @@ impl JmapMcpService {
             let to_addrs: Vec<Value> = params.to.iter().map(address).collect();
             let cc_addrs: Vec<Value> = params.cc.iter().map(address).collect();
             refuse_non_addresses(&json!({ "to": to_addrs, "cc": cc_addrs }))?;
+            refuse_controls("subject", &params.subject)?;
+            for file in &params.attachments {
+                refuse_controls("filename", &file.filename)?;
+            }
             let files = decoded(&params.attachments)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
@@ -848,6 +852,13 @@ impl JmapMcpService {
         let submission_id =
             created_id(&resps, "EmailSubmission/set", "sub").ok_or_else(|| {
                 let reason = not_created(&resps, "EmailSubmission/set");
+                let reason = if reason.contains("\"overQuota\"") {
+                    "the mail server takes no more emails from this mailbox for now. It \
+                     keeps a record of each sent one for some days and allows only so \
+                     many. Send it later, or raise the limit on the server".to_owned()
+                } else {
+                    reason
+                };
                 ErrorData::internal_error(
                     format!(
                         "send failed at submission: {reason}. The message is still in Drafts as {email_id}"
@@ -1110,6 +1121,21 @@ fn is_mime_type(text: &str) -> bool {
         && bare
             .split_once('/')
             .is_some_and(|(kind, subtype)| token(kind) && token(subtype))
+}
+
+/// A line break or tab in a header field gets lost or shows up as a second line,
+/// depending on the program that reads it.
+pub(super) fn refuse_controls(field: &str, text: &str) -> Result<(), ErrorData> {
+    if text.chars().any(char::is_control) {
+        return Err(ErrorData::invalid_params(
+            format!(
+                "{field}: {text:?} has a line break, tab or other control character. Nothing was \
+                 sent. Write it in one line"
+            ),
+            None,
+        ));
+    }
+    Ok(())
 }
 
 /// The content of every file, before the first one is uploaded.
@@ -1453,6 +1479,43 @@ mod tests {
             message.contains("tooManyRecipients") && message.contains("E9"),
             "{message}"
         );
+
+        let error = send(
+            ResponseTemplate::new(200).set_body_json(json!({ "methodResponses": [
+                ["Email/set", { "created": { "draft": { "id": "E9" } } }, "e"],
+                ["EmailSubmission/set", { "notCreated": { "sub": { "type": "overQuota" } } }, "s"]
+            ] })),
+        )
+        .await;
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("Send it later") && message.contains("in Drafts as E9"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_break_in_a_subject_or_file_name_is_refused() {
+        use crate::tests::{call_tool, harness_config, mock_jmap};
+
+        let server = mock_jmap(None).await;
+        for (tool, subject, filename) in [
+            ("send_email", "a\r\nBcc: x@x.test", None),
+            ("send_email_with_attachments", "a\tb", Some("a.txt")),
+            ("send_email_with_attachments", "a", Some("a\nb.txt")),
+        ] {
+            let mut args = json!({
+                "from": "bob@example.com", "to": ["a@x.test"], "subject": subject, "body_text": "t"
+            });
+            if let Some(filename) = filename {
+                args["attachments"] = json!([
+                    { "filename": filename, "mime_type": "text/plain", "body_base64": "aGk=" }
+                ]);
+            }
+            let answer = call_tool(harness_config(&server.uri()), tool, args).await;
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(message.contains("control character"), "{answer}");
+        }
     }
 
     #[tokio::test]

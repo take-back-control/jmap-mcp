@@ -23,6 +23,9 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- A subject or file name with hidden characters that make `invoice…fdp.exe` look like a PDF is flagged as `suspicious`.
+- A line break or tab in a subject or file name is refused when sending.
+- When the mail server allows no more sent emails for now, the error says so and what to do.
 - Several calls at the same time no longer fail with "HTTP 400". The mail server takes only a few requests per person at once; the others now wait and are repeated.
 - A message with thousands of recipients shows the first 200 and how many more there are, and when the mail server cannot answer for so many large messages at once, the error says to ask for fewer.
 - **Security:** answers of the mail server are read up to 32 MiB, or about 70,000 addresses, and large ones one at a time. The size of a thread is up to those who write to you, and a very large one could end the server for everybody.

@@ -1673,6 +1673,7 @@ impl JmapMcpService {
             if params.to.is_empty() {
                 return Err(ErrorData::invalid_params("`to` must not be empty", None));
             }
+            compose::refuse_controls("subject", &params.subject)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let account_id = self
                 .jmap

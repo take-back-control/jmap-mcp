@@ -293,6 +293,8 @@ impl JmapMcpService {
             if params.to.is_empty() {
                 return Err(ErrorData::invalid_params("`to` must not be empty", None));
             }
+            super::compose::refuse_controls("subject", &params.subject)?;
+            super::compose::refuse_controls("attachment_filename", &params.attachment_filename)?;
             let token = token_from_ctx(&ctx).ok_or_else(missing_token_err)?;
             let validated_url = crate::url_safety::validate_https_url(&params.attachment_url)
                 .await
