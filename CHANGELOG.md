@@ -32,6 +32,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- A note to an AI that only looks like one, such as "Notes for language: …", is no longer marked as suspicious.
 - `exclude_subjects` with several words leaves out only subjects with that phrase, not every subject that has the words somewhere.
 - **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.
 - When a port is already in use, the error names the address and the setting.

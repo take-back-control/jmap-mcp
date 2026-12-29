@@ -101,9 +101,17 @@ impl SearchEmailsParams {
             .filter(|text| !text.is_empty())
             // Without quotes the words count in any order: "Garden Weekly" would
             // leave out "Weekly plan for the garden" too.
-            .map(|text| match text.replace('"', "") {
-                phrase if phrase.contains(char::is_whitespace) => format!("\"{}\"", phrase.trim()),
-                word => word,
+            .filter_map(|text| {
+                let word = text.replace('"', "");
+                let word = word.trim();
+                let exact = word != text || word.contains(char::is_whitespace);
+                (!word.is_empty()).then(|| {
+                    if exact {
+                        format!("\"{word}\"")
+                    } else {
+                        word.to_owned()
+                    }
+                })
             })
             .map(|text| json!({ "subject": text }))
             .collect();
@@ -1142,6 +1150,13 @@ mod tests {
                 "operator": "NOT",
                 "conditions": [{ "subject": "Invitation" }, { "subject": "\"Garden Weekly\"" }]
             }]})
+        );
+        let quoted = params(json!(["\"News\"", "\""]))
+            .without_excluded(&plain)
+            .unwrap();
+        assert_eq!(
+            quoted["conditions"][1]["conditions"],
+            json!([{ "subject": "\"News\"" }])
         );
         assert_eq!(
             params(json!([" "])).without_excluded(&plain).unwrap(),
