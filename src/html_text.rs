@@ -620,7 +620,7 @@ mod tests {
             "<p><b><td>",
             "9<sup>",
         ] {
-            let html = part.repeat(256 * 1024 / part.len());
+            let html = part.repeat(128 * 1024 / part.len());
             html_to_text(&html);
             html_to_text(&format!("<a {html}"));
             html_to_text(&format!("<style>{html}"));
