@@ -13,7 +13,7 @@ use std::str::FromStr;
 use anyhow::{Context, Result};
 
 use crate::oauth_redirect;
-use crate::tool_access::ToolAccess;
+use crate::tool_access::{self, ToolAccess};
 
 /// Public URL of this MCP server, used as the OAuth `resource` identifier
 /// (RFC 8707) and as the `resource` field in the protected-resource metadata
@@ -72,6 +72,32 @@ const ENV_ALLOW_APP_PASSWORD: &str = "JMAP_MCP_ALLOW_STALWART_APP_PASSWORD";
 ///
 /// Stalwart shows aliases only to admin tokens, so the operator names them.
 pub const ENV_EXTRA_FROM_ADDRESSES: &str = "JMAP_MCP_EXTRA_FROM_ADDRESSES";
+/// `json` for JSON log lines.
+pub const ENV_LOG_FORMAT: &str = "JMAP_MCP_LOG_FORMAT";
+
+/// Every setting that starts with `JMAP_MCP_`.
+const KNOWN_SETTINGS: &[&str] = &[
+    ENV_RESOURCE_URL,
+    ENV_AUTH_SERVER_URL,
+    ENV_STALWART_JMAP_BASE_URL,
+    ENV_BIND_ADDR,
+    ENV_METRICS_BIND_ADDR,
+    ENV_DCR_CLIENT_ID,
+    ENV_RATE_LIMIT_READS,
+    ENV_RATE_LIMIT_WRITES,
+    ENV_DOWNLOAD_MAX_BYTES,
+    ENV_UPLOAD_MAX_BYTES,
+    ENV_TRUSTED_PROXY_HOPS,
+    ENV_STALWART_CONNECT_IP,
+    ENV_ALLOW_APP_PASSWORD,
+    ENV_EXTRA_FROM_ADDRESSES,
+    ENV_LOG_FORMAT,
+    oauth_redirect::ENV_OAUTH_REDIRECT_URIS,
+    crate::origin_allowlist::ENV_ALLOWED_ORIGINS,
+    tool_access::ENV_READ_ONLY,
+    tool_access::ENV_TOOLS,
+    tool_access::ENV_DISABLED_TOOLS,
+];
 
 const DEFAULT_RATE_LIMIT_READS: u32 = 60;
 const DEFAULT_RATE_LIMIT_WRITES: u32 = 30;
@@ -215,6 +241,42 @@ impl Config {
         cfg.allowed_origins = crate::origin_allowlist::allowed_origins_from_env(&cfg.resource_url)?;
         Ok(cfg)
     }
+}
+
+/// The names in `names` that look like a setting of this server but are none,
+/// such as a misspelled one.
+pub fn unknown_settings(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut unknown: Vec<String> = names
+        .filter(|name| name.starts_with("JMAP_MCP_") && !KNOWN_SETTINGS.contains(&name.as_str()))
+        .collect();
+    without_service_links("JMAP_MCP_", &mut unknown);
+    unknown.sort();
+    unknown
+}
+
+/// Kubernetes sets `…SERVICE_HOST`, `…PORT` and more by itself where a Service
+/// has the name of this server.
+fn without_service_links(prefix: &str, names: &mut Vec<String>) {
+    if names.contains(&format!("{prefix}SERVICE_HOST")) {
+        names.retain(|name| {
+            let rest = &name[prefix.len()..];
+            !rest.starts_with("SERVICE_") && !rest.starts_with("PORT")
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn what_kubernetes_adds_is_not_called_unknown() {
+    let left = |names: &[&str]| {
+        let mut names = names.iter().map(|name| format!("X_{name}")).collect();
+        without_service_links("X_", &mut names);
+        names
+    };
+    let added = ["SERVICE_HOST", "SERVICE_PORT_HTTP", "PORT", "PORT_80_TCP"];
+    assert!(left(&added).is_empty());
+    assert_eq!(left(&["SERVICE_HOST", "READONLY"]), ["X_READONLY"]);
+    assert_eq!(left(&["PORT"]), ["X_PORT"]);
 }
 
 /// Resolve the metrics listener bind address. Priority: explicit env →
@@ -692,6 +754,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_misspelled_setting_is_unknown() {
+        let documented: Vec<String> = include_str!("../.env.example")
+            .lines()
+            .filter_map(|line| line.trim_start_matches("# ").split_once('='))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| name.starts_with("JMAP_MCP_"))
+            .collect();
+        assert!(documented.len() > 5, "{documented:?}");
+        let misspelled = format!("JMAP_MCP_{}", "READONLY");
+        let names = documented
+            .into_iter()
+            .chain([misspelled.clone(), "PATH".to_owned()]);
+        assert_eq!(unknown_settings(names), [misspelled]);
+    }
+
     /// Every setting in the code is in the README table, and the other way round.
     #[test]
     fn the_readme_lists_every_setting() {
@@ -724,5 +802,8 @@ mod tests {
             .collect();
         in_readme.sort_unstable();
         assert_eq!(in_code, in_readme);
+        let mut known = KNOWN_SETTINGS.to_vec();
+        known.sort_unstable();
+        assert_eq!(known, in_readme);
     }
 }

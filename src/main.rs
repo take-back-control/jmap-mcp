@@ -49,7 +49,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Method, Request, StatusCode};
@@ -102,12 +102,19 @@ async fn main() -> Result<()> {
     let metrics_bind_addr = cfg.metrics_bind_addr;
     let app = build_app(cfg)?;
 
-    let listener = TcpListener::bind(bind_addr).await?;
+    let listener = listen(bind_addr, "JMAP_MCP_BIND_ADDR").await?;
     info!(%bind_addr, "jmap-mcp listening (public)");
 
-    let metrics_listener = TcpListener::bind(metrics_bind_addr).await?;
+    let metrics_listener = listen(metrics_bind_addr, "JMAP_MCP_METRICS_BIND_ADDR").await?;
     info!(%metrics_bind_addr, "jmap-mcp metrics listening (internal)");
     serve(listener, app, metrics_listener).await
+}
+
+/// Opens the port. The error names the address and the setting it comes from.
+async fn listen(address: std::net::SocketAddr, setting: &str) -> Result<TcpListener> {
+    TcpListener::bind(address)
+        .await
+        .with_context(|| format!("cannot listen on {address} ({setting})"))
 }
 
 /// Values that were left as they are in `.env.example`.
@@ -140,6 +147,10 @@ fn check_config() -> Result<()> {
     // Also finds mistakes that only show when the parts are put together.
     drop(build_app(cfg.clone())?);
     println!("Settings are valid.");
+    let names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    for name in config::unknown_settings(names) {
+        println!("Unknown setting, ignored: {name}");
+    }
     println!(
         "Address:    {}",
         oauth_metadata::mcp_resource(&cfg.resource_url)
@@ -463,7 +474,7 @@ fn init_tracing() {
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
     let otel_layer = telemetry::try_build_otel_layer();
-    let json_layer = std::env::var("JMAP_MCP_LOG_FORMAT").as_deref() == Ok("json");
+    let json_layer = std::env::var(config::ENV_LOG_FORMAT).as_deref() == Ok("json");
     let registry = tracing_subscriber::registry()
         .with(env_filter)
         .with(otel_layer);
@@ -496,6 +507,14 @@ mod tests {
     use base64::Engine as _;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_taken_port_is_named_with_its_setting() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = taken.local_addr().unwrap();
+        let error = listen(address, "SETTING").await.unwrap_err().to_string();
+        assert_eq!(error, format!("cannot listen on {address} (SETTING)"));
+    }
 
     #[test]
     fn example_values_are_found_by_name() {

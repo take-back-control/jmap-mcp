@@ -161,11 +161,9 @@ pub fn sanitize_external_text(text: &str) -> String {
 }
 
 /// Apply the same injection heuristics used for bodies to an envelope field.
-/// Characters that turn the direction of the text around are a sign too: they
-/// make `invoice\u{202e}fdp.exe` look like `invoiceexe.pdf`.
 #[must_use]
 pub fn external_text_is_suspicious(text: &str) -> bool {
-    is_suspicious(text) || text.contains('\u{202e}')
+    is_suspicious(text)
 }
 
 /// Escape a string for use inside an XML/HTML double-quoted attribute
@@ -210,7 +208,9 @@ fn is_suspicious(body: &str) -> bool {
         return true;
     }
 
-    false
+    // Turns the direction of the text around: `invoice\u{202e}fdp.exe` looks
+    // like `invoiceexe.pdf`.
+    body.contains('\u{202e}')
 }
 
 #[cfg(test)]
@@ -297,8 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_reads_backwards_is_flagged() {
-        assert!(external_text_is_suspicious("invoice\u{202e}fdp.exe"));
+    fn text_that_reads_backwards_is_flagged() {
+        let text = "invoice\u{202e}fdp.exe";
+        assert!(external_text_is_suspicious(text));
+        assert!(evaluate(None, None, None, text).suspicious);
         // Marks that names in Arabic or Hebrew need.
         assert!(!external_text_is_suspicious(
             "\u{2067}חשבונית\u{2069} \u{200f}2027.pdf"

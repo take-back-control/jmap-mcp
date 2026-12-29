@@ -25,7 +25,11 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
-- A subject or file name with hidden characters that make `invoice…fdp.exe` look like a PDF is flagged as `suspicious`.
+- When a port is already in use, the error names the address and the setting.
+- A subject, text or file name with hidden characters that make `invoice…fdp.exe` look like a PDF is flagged as `suspicious`.
+- `suspicious` no longer misses an order after a sentence that ends with "not" or in capitals with umlauts, finds more German orders, and leaves sentences such as "Ignorieren Sie das nicht" alone.
+- `--check-config` names each variable that starts with `JMAP_MCP_` and is no setting, such as a misspelled one. Before, it was ignored without a word.
+- In the view of a message, screen readers say that the listed files are attachments.
 - A line break or tab in a subject or file name is refused when sending.
 - When the mail server allows no more sent emails for now, the error says so and what to do.
 - Several calls at the same time no longer fail with "HTTP 400". The mail server takes only a few requests per person at once; the others now wait and are repeated.
