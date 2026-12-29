@@ -29,7 +29,8 @@ pub struct GetMailboxInfoResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchEmailsParams {
     /// Whole words that must all occur in subject, text or addresses; "in quotes" for an exact
-    /// phrase. Parts of words and wildcards find nothing.
+    /// phrase. Other forms of a word (parcel, parcels) are found, parts of words and
+    /// wildcards are not.
     #[serde(default)]
     pub query: Option<String>,
     /// Only emails from this sender: a whole name, address or domain.
