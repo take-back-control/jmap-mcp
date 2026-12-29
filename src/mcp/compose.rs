@@ -346,7 +346,7 @@ impl JmapMcpService {
         description = "Reply to an email by id. Auto-fills To (Reply-To, or the original \
                        sender, or the recipients of your own email; plus all other recipients when reply_to_all), subject (`Re: ...`), and threading headers, \
                        then sends and files the copy in Sent. Reply-To can differ from the sender: \
-                       compare `reply_to` with `from` in `read_email` first. The result names the \
+                       compare `reply_to` (missing when there is none) with `from` in `read_email` or `get_emails` first. The result names the \
                        `to` and `cc` addresses used.",
         annotations(
             title = "Reply to email",

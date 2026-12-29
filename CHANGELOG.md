@@ -6,6 +6,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- `reply_email` says that `reply_to` is missing from an email when its sender named none.
 - `get_email_headers` names the people in copy (`cc`).
 - `search_emails` takes `exclude_subjects`, which leaves out calendar mail or a newsletter by words in the subject.
 - The tool list is shorter, which leaves more room in every chat.
