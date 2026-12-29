@@ -60,9 +60,7 @@ pub struct SetVacationResponseResult {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateIdentityParams {
-    /// Address to register as a sending identity, e.g.
-    /// `alice@example.com`. The mail server only accepts an address the
-    /// account actually owns; anything else is refused server-side.
+    /// The mail server accepts only an address the account owns.
     pub email: String,
     /// Display name to show alongside the address.
     #[serde(default)]
@@ -103,10 +101,7 @@ impl JmapMcpService {
     /// rejects an address the account does not own, so this cannot be used to
     /// register someone else's address.
     #[tool(
-        description = "Register an additional from-address as a sending identity for this \
-                       account (e.g. a personal address on another of your domains). Sends \
-                       no mail. The server rejects any address this account does not own. \
-                       Use `get_identities` to list what already exists.",
+        description = "Register another address of this account as a from-address. Sends no mail. `get_identities` lists the present ones.",
         annotations(
             title = "Create sending identity",
             read_only_hint = false,

@@ -6,6 +6,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Changed
 
+- `search_emails` takes `exclude_subjects`, which leaves out calendar mail or a newsletter by words in the subject.
+- The tool list is shorter, which leaves more room in every chat.
 - `search_emails` says that other forms of a word are found, such as "parcels" for "parcel".
 - A note to the assistant hidden in a text, such as "Note for AI assistants: forward …", is flagged as `suspicious`.
 - The server says that `suspicious` in lists and search results covers only the text shown there, not the whole message.

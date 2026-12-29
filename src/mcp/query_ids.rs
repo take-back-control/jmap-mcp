@@ -40,29 +40,20 @@ const MAX_ID_PAGE: u32 = 100;
 pub struct QueryEmailIdsParams {
     /// The mailbox to enumerate, as an opaque JMAP Mailbox id.
     pub mailbox_id: String,
-    /// Only emails received at or after this JMAP `UTCDate`
-    /// (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, at most 9 fractional digits;
-    /// zero-only fractions and leap seconds are rejected), or a day
-    /// (`YYYY-MM-DD`), which is its first moment in UTC. Inclusive.
+    /// Only emails received at or after a day (`YYYY-MM-DD`, from 00:00 UTC) or a moment in UTC
+    /// (`YYYY-MM-DDTHH:MM:SSZ`).
     pub received_after: Option<String>,
-    /// Only emails received strictly before this JMAP `UTCDate`
-    /// (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, at most 9 fractional digits;
-    /// zero-only fractions and leap seconds are rejected), or a day
-    /// (`YYYY-MM-DD`), which is its first moment in UTC. Exclusive.
+    /// Only emails received before that day or moment, in the same forms.
     pub received_before: Option<String>,
     /// Zero-based index of the first id to return. Defaults to 0.
     pub position: Option<u32>,
     /// Maximum ids to return. Defaults to 50; values outside 1..=100 are rejected.
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u32>,
-    /// The `query_state` a previous page returned. When given, the call is
-    /// refused unless the backend still reports the same state — so a walk
-    /// that would splice pages from two different orderings stops instead.
-    /// Must be sent together with `expected_query_fingerprint`.
+    /// The `query_state` of the previous page, together with `expected_query_fingerprint`: refused
+    /// if the mailbox has changed since, so pages never mix two orders.
     pub expected_query_state: Option<String>,
-    /// The `query_fingerprint` a previous page returned. Identifies the
-    /// account, mailbox, date window and sort the state belongs to. Must be
-    /// sent together with `expected_query_state`, copied exactly (case-sensitive).
+    /// The `query_fingerprint` of the previous page, copied exactly.
     pub expected_query_fingerprint: Option<String>,
 }
 

@@ -28,7 +28,7 @@ pub struct MarkSeenResult {
 pub struct KeywordParams {
     /// JMAP Email ids to update.
     pub email_ids: Vec<String>,
-    /// Raw JMAP keyword to set or clear (e.g. `$flagged`, `$answered`, `custom`).
+    /// Such as `$flagged`, `$answered` or a label of your own.
     pub keyword: String,
 }
 

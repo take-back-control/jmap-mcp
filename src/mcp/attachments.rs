@@ -115,7 +115,7 @@ pub struct SendEmailWithUrlAttachmentParams {
     pub subject: String,
     /// Plain-text body.
     pub body: String,
-    /// Public HTTPS URL of the file to attach (SSRF-guarded).
+    /// Public HTTPS URL of the file.
     pub attachment_url: String,
     /// Filename to present the attachment under.
     pub attachment_filename: String,
@@ -267,9 +267,7 @@ impl JmapMcpService {
 
     /// Send a plain-text email with a single attachment fetched from a URL.
     #[tool(
-        description = "Send a plain-text email with one attachment fetched from a public \
-                       HTTPS URL (SSRF-guarded). Creates a draft with the uploaded blob, \
-                       submits it, and moves the copy to Sent.",
+        description = "Send a plain-text email with one attachment fetched from a public HTTPS URL, and file the copy in Sent.",
         annotations(
             title = "Send email with URL attachment",
             read_only_hint = false,

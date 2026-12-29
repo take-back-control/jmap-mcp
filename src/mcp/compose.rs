@@ -64,8 +64,7 @@ pub struct SendWithAttachmentsParams {
     /// Keep its subject, with `Re: ` in front, or it may not join the conversation.
     #[serde(default)]
     pub in_reply_to: Option<String>,
-    /// Files to attach. Each is base64-decoded and uploaded as a JMAP blob.
-    /// About 3 MB in total, because a whole request may be at most 4 MiB.
+    /// Files to attach.
     #[schemars(length(min = 1))]
     pub attachments: Vec<AttachmentInput>,
 }
@@ -88,11 +87,8 @@ pub struct ReplyEmailParams {
     pub reply_to_all: bool,
     /// Plain-text reply body.
     pub body: String,
-    /// From address to send as. Must be one of the caller's identities.
-    /// Omit only when the correct identity is unambiguous: the address the
-    /// original message was actually addressed to, otherwise the signed-in
-    /// user's own address. If neither applies, the mailbox's only personal
-    /// address is used; with several the call fails and lists them.
+    /// From address; must be one of the caller's identities. Omit to answer from the address the
+    /// email was sent to, otherwise from the signed-in user's own.
     #[serde(default)]
     pub from: Option<String>,
 }
@@ -121,10 +117,8 @@ pub struct ForwardEmailParams {
     /// Optional note to prepend above the quoted original.
     #[serde(default)]
     pub message: Option<String>,
-    /// From address to send as. Must be one of the caller's identities.
-    /// Omit only to send as the signed-in user's own address. If the mailbox
-    /// does not have it, the mailbox's only personal address is used; with
-    /// several the call fails and lists them.
+    /// From address; must be one of the caller's identities. Omit to send as the signed-in user's
+    /// own address.
     #[serde(default)]
     pub from: Option<String>,
 }
@@ -208,10 +202,7 @@ pub struct DraftVersionParams {
 impl JmapMcpService {
     /// Send a plain-text email with one or more attachments.
     #[tool(
-        description = "Send a plain-text email with attachments. Each attachment is base64-decoded, \
-                       uploaded as a blob, attached to a draft, submitted, and the copy moved to Sent. \
-                       All attachments together can be about 3 MB (a request may be at most 4 MiB); \
-                       for a larger file use `send_email_with_url_attachment`.",
+        description = "Send a plain-text email with attachments and file the copy in Sent. All attachments together can be about 3 MB; for a larger file use `send_email_with_url_attachment`.",
         annotations(
             title = "Send email with attachments",
             read_only_hint = false,
