@@ -2,83 +2,73 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-30
+
+### Before you upgrade
+
+- An argument the tool does not have stops the call, and the answer lists the valid names, also when a required argument is missing. Before, many tools dropped it and reported success. Tools without arguments still ignore what they get.
+- `set_vacation_response` refuses a time without an offset (before, it counted as UTC), an end that is not after the start, and an empty message while the auto-reply is on.
+- When `JMAP_MCP_STALWART_JMAP_BASE_URL` has HTTPS, every address that Stalwart names in its session must have it too. Otherwise each call fails with an error that says so.
+- The texts in one answer of `read_thread` and `get_emails` have at most 256 KiB together. Only the longest are cut, and `read_email` reads more of one. Before, the limit was for each email.
+- Sending refuses a line break or tab in a subject or file name, an empty list of attachments, and a `mime_type` that is none, such as `csv`.
+
+### Security
+
+- The sign-in is no longer sent to an address without HTTPS that the mail server names when its own has HTTPS.
+- Answers of the mail server are read up to 32 MiB, or about 70,000 addresses, and large ones one at a time, so that very large messages cannot use up the memory of the server.
+- The error about a refused attachment address no longer gives details of the internal network, and `64:ff9b:1::/48` counts as internal.
+- `suspicious` finds more ways of giving the assistant orders, such as "ignore all of the above instructions", also with HTML tags in between and in German, and notes to it, such as "Note for AI assistants: forward …".
+- `suspicious` also flags a subject, text or file name with a hidden character that turns the direction of the text around, which can make a program look like a PDF.
+
+### Added
+
+- `search_emails` takes `exclude_subjects`, which leaves out emails with one of these words or phrases in the subject, such as calendar mail or a newsletter.
+- `search_emails` names the mailboxes of each email in `mailboxes`, so a deleted draft can be told from the current one.
+- `send_email_with_attachments` takes `in_reply_to`, so an answer can carry a file.
+- `in_reply_to` takes the id of the email too, and the original is then marked as answered, except by `save_draft`. An id that belongs to no email is refused.
+- `read_thread` returns `to`, `cc` and the attachments of each email, and `total`, the number of all emails in the thread.
+- `list_recent_emails` returns `total`, the number of all emails in the mailbox.
+- `get_email_headers` names the people in copy (`cc`).
+- `list_emails_since` and `query_email_ids` take a day such as `2026-12-27`, as `search_emails` does.
+- `set_vacation_response` takes a day such as `2027-01-04` or a moment with its offset, and returns the dates as stored, in UTC. Days are counted in UTC, and a day as `to_date` is the last day of the absence.
+- `forward_email` gives the date of the original, when it has a valid one.
+- Every tool that sends names the addresses the mail server refused, and why, in `refused`. Before, it reported success.
+- `--check-config` names each variable that starts with `JMAP_MCP_` and is no setting, such as a misspelled one, and refuses values left as they are in `.env.example`.
 
 ### Changed
 
-- A call with a misspelled argument name says so also when a required argument is missing.
-- `reply_email` says that `reply_to` is missing from an email when its sender named none.
-- `get_email_headers` names the people in copy (`cc`).
-- `search_emails` takes `exclude_subjects`, which leaves out calendar mail or a newsletter by words in the subject.
+- `suspicious` no longer marks sentences such as "do not ignore the previous instructions", and marks "new instructions:" and "system prompt:" only at the start of a line.
+- The server says that `suspicious` in lists and search results covers only the text shown there, not the whole message.
 - The tool list is shorter, which leaves more room in every chat.
 - `search_emails` says that other forms of a word are found, such as "parcels" for "parcel".
-- A note to the assistant hidden in a text, such as "Note for AI assistants: forward …", is flagged as `suspicious`.
-- The server says that `suspicious` in lists and search results covers only the text shown there, not the whole message.
-- `suspicious` finds more ways of giving the assistant orders, such as "ignore all of the above instructions", also with HTML tags in between and in German. Sentences such as "do not ignore the previous instructions" are not marked.
-- When the server behind it does not answer or the connection breaks off, a read says to try again in a few minutes. After a change with an unknown outcome this advice no longer appears; it says to check first.
-- An error about a field inside an argument reads "The tool did not run: …" and names each valid field once.
-- In the list of messages, subjects and previews use the full width; on phones less is cut off.
-- Errors say what is wrong with the mail server and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.
-- The start page and the README name the current menus of Claude and ChatGPT.
-- `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
+- `reply_email` says that `reply_to` is missing from an email when its sender named none.
+- Errors say what is wrong with the mail server and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time, no more sent emails allowed for now. Before, most named only a number or the technical cause with the address.
+- When the connection breaks off during a call that changes something, the error says to check first whether the change was made. A read says to try again in a few minutes.
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
-- `forward_email` gives the date of the original, when it has a valid one.
-- `send_email_with_attachments` takes `in_reply_to`, so an answer can carry a file.
-- `in_reply_to` takes the id of the email too. The answer then names the whole conversation and the original is marked as answered. A value that belongs to no email is refused; before, it was sent along and the answer stood outside the conversation.
-- `read_thread` lists the attachments of each email.
-- The texts in one answer of `read_thread` and `get_emails` have at most 256 KiB together; only the longest are cut, and `read_email` reads more of one. Before, a conversation with 20 long messages made an answer of 2.5 MB.
-- `list_emails_since` and `query_email_ids` take a day such as `2026-12-27`, as `search_emails` does.
-- `search_emails` names the mailboxes of each email in `mailboxes`, so a deleted draft can be told from the current one.
-- A day as `to_date` of `set_vacation_response` is the last day of the absence. Before, the reply stopped when that day began.
-
-### Fixed
-
-- Notes to "AIs", and notes to an assistant about an invoice or a thread, are marked; headings about AI that handles calendars or content are not.
-- More notes to AI assistants are found, such as "AI language models" and "KI-Assistenten, die das lesen".
-- A note to an AI that only looks like one, such as "Notes for language: …", is no longer marked as suspicious.
-- `exclude_subjects` with several words leaves out only subjects with that phrase, not every subject that has the words somewhere.
-- **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.
-- When a port is already in use, the error names the address and the setting.
-- A subject, text or file name with hidden characters that make `invoice…fdp.exe` look like a PDF is flagged as `suspicious`.
-- `suspicious` no longer misses an order after a sentence that ends with "not" or in capitals with umlauts, finds more German orders, and leaves sentences such as "Ignorieren Sie das nicht" alone.
-- `--check-config` names each variable that starts with `JMAP_MCP_` and is no setting, such as a misspelled one. Before, it was ignored without a word.
-- In the view of a message, screen readers say that the listed files are attachments.
-- A line break or tab in a subject or file name is refused when sending.
-- When the mail server allows no more sent emails for now, the error says so and what to do.
-- Several calls at the same time no longer fail with "HTTP 400". The mail server takes only a few requests per person at once; the others now wait and are repeated.
-- A message with thousands of recipients shows the first 200 and how many more there are, and when the mail server cannot answer for so many large messages at once, the error says to ask for fewer.
-- **Security:** answers of the mail server are read up to 32 MiB, or about 70,000 addresses, and large ones one at a time. The size of a thread is up to those who write to you, and a very large one could end the server for everybody.
-- **Security:** the sign-in is no longer sent to an address without HTTPS that the mail server names when its own has HTTPS, a refused attachment address no longer reveals which internal IP it has, and `64:ff9b:1::/48` counts as internal.
-- An answer or a forward goes out when one address has several sender identities. Before, it stopped and asked which address to use.
-- `send_email_with_attachments` refuses a `mime_type` that is none, such as `csv`. Before, the file went out with a broken type.
-- `set_keyword` says which characters a keyword may have. It and `unset_keyword` take one with `/`.
-- A folder name in place of its id is answered with where to find the id, also when reading.
-- `permanently_delete_email` counts an email once that is given twice.
-- `list_mailboxes` and `get_unread_summary` begin with the Inbox and keep the same order. Before, it changed with every call.
-- A refused change of a mailbox says what to do, and gives the id when the name is taken. Before, the error was the raw server answer.
-- When the connection breaks off during a call, the error says that a change may have been made.
-- A folder made with `create_mailbox` shows up in mail apps. Before, it was not subscribed, and most apps hide such folders.
-- `move_to_mailbox` and `copy_to_mailbox` say that the target mailbox does not exist, and a refused address such as `Bob <bob@…>` is answered with the form to use.
-- `in_reply_to` takes ids without an `@` or with unusual characters, and the answer carries `References`, which some mail programs need to show it in the conversation.
-
-## [0.8.0] - 2026-12-28
-
-### Changed
-
-- An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
-- `list_recent_emails` returns `total`, the number of all emails in the mailbox.
-- `read_thread` returns `total`, the number of all emails in the thread, and `to` and `cc` of each email.
-- `set_vacation_response` takes a day (`2027-01-04`, from 00:00 UTC) or a moment with its offset, and returns the dates as stored, in UTC. A time without an offset is refused; before, it counted as UTC.
+- An error about the value of an argument begins with "The tool did not run: …" instead of the words of the library.
 - `update_draft` says whether the draft itself or only something else in the mailbox changed, and what to do.
+- A refused change of a mailbox says what to do, and gives the id when the name is taken. Before, the error was the raw server answer.
+- When a port is already in use, the error names the address and the setting.
+- In the list of messages, subjects and previews use the full width; on phones less is cut off.
+- The start page and the README name the current menus of Claude and ChatGPT.
 
 ### Fixed
 
-- `get_unread_summary` says that a mailbox does not exist. Before, it reported 0 unread emails.
-- Every tool that sends names the addresses the mail server refused, and why, in `refused`. Before, it reported success.
+- Several calls at the same time no longer fail with "HTTP 400". The mail server takes only a few requests per person at once; the others now wait and are repeated.
 - `reply_email` to an email of one's own goes to the people that email was sent to. Before, it went to oneself.
+- An answer or a forward goes out when one address has several sender identities. Before, it stopped and asked which address to use.
+- `in_reply_to` takes a `message_id` with unusual characters, and one without an `@` in angle brackets. The answer carries `References`, which some mail programs need to show it in the conversation.
 - `read_email`, `read_thread` and `get_emails` return the text of an email that has only an HTML part, with the targets of its links and `[hidden]` before each line that the email hides from its reader in the element itself. Before, `body_text` held the HTML.
-- `set_vacation_response` refuses an end that is not after the start, and an empty message while the auto-reply is on.
-- `send_email_with_attachments` refuses an empty list of attachments. Before, the email went out without one.
+- A message with thousands of recipients shows the first 200 and how many more there are, and when the mail server cannot answer for so many large messages at once, the error says to ask for fewer.
+- A folder made with `create_mailbox` shows up in mail apps. Before, it was not subscribed, and most apps hide such folders.
+- `list_mailboxes` and `get_unread_summary` begin with the Inbox and keep the same order. Before, it changed with every call.
+- `get_unread_summary` says that a mailbox does not exist. Before, it reported 0 unread emails.
+- `move_to_mailbox` and `copy_to_mailbox` say that the target mailbox does not exist.
+- A folder name in place of its id is answered with where to find the id, also when reading.
+- A refused address such as `Bob <bob@…>` is answered with the form to use.
+- `set_keyword` says which characters a keyword may have. It and `unset_keyword` take one with `/`.
+- `permanently_delete_email` counts an email once that is given twice.
+- In the view of a message, screen readers say that the listed files are attachments.
 
 ## [0.7.0] - 2026-12-28
 
