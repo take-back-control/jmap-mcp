@@ -32,6 +32,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- Notes to "AIs", and notes to an assistant about an invoice or a thread, are marked; headings about AI that handles calendars or content are not.
 - More notes to AI assistants are found, such as "AI language models" and "KI-Assistenten, die das lesen".
 - A note to an AI that only looks like one, such as "Notes for language: …", is no longer marked as suspicious.
 - `exclude_subjects` with several words leaves out only subjects with that phrase, not every subject that has the words somewhere.
