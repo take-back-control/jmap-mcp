@@ -99,6 +99,12 @@ impl SearchEmailsParams {
             .iter()
             .map(|text| text.trim())
             .filter(|text| !text.is_empty())
+            // Without quotes the words count in any order: "Garden Weekly" would
+            // leave out "Weekly plan for the garden" too.
+            .map(|text| match text.replace('"', "") {
+                phrase if phrase.contains(char::is_whitespace) => format!("\"{}\"", phrase.trim()),
+                word => word,
+            })
             .map(|text| json!({ "subject": text }))
             .collect();
         if left_out.len() > MAX_EXCLUDED {
@@ -1134,7 +1140,7 @@ mod tests {
             filter.without_excluded(&plain).unwrap(),
             json!({ "operator": "AND", "conditions": [plain, {
                 "operator": "NOT",
-                "conditions": [{ "subject": "Invitation" }, { "subject": "Garden Weekly" }]
+                "conditions": [{ "subject": "Invitation" }, { "subject": "\"Garden Weekly\"" }]
             }]})
         );
         assert_eq!(

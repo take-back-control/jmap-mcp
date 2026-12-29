@@ -31,6 +31,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- `exclude_subjects` with several words leaves out only subjects with that phrase, not every subject that has the words somewhere.
+- **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.
 - When a port is already in use, the error names the address and the setting.
 - A subject, text or file name with hidden characters that make `invoice…fdp.exe` look like a PDF is flagged as `suspicious`.
 - `suspicious` no longer misses an order after a sentence that ends with "not" or in capitals with umlauts, finds more German orders, and leaves sentences such as "Ignorieren Sie das nicht" alone.
