@@ -620,12 +620,13 @@ mod tests {
             "<p><b><td>",
             "9<sup>",
         ] {
-            let html = part.repeat(128 * 1024 / part.len());
+            let html = part.repeat(256 * 1024 / part.len());
             html_to_text(&html);
             html_to_text(&format!("<a {html}"));
             html_to_text(&format!("<style>{html}"));
             html_to_text(&format!("{}{html}", "<b>".repeat(50_000)));
         }
-        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+        // Ten seconds alone, more on a busy computer; minutes if one is not linear.
+        assert!(started.elapsed().as_secs() < 120, "{:?}", started.elapsed());
     }
 }
