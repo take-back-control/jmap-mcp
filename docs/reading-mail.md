@@ -21,7 +21,9 @@ Compact headers, up to 200 per call, each call one JMAP request:
 Each header carries `id`, `thread_id`, `mailbox_ids`, `from`, the first five
 `to` and `cc` addresses (`recipients_omitted` counts the rest), `subject`,
 `received_at`, `preview` (wrapped like any body text), `keywords`,
-`has_attachment`, `size_bytes`, `untrusted_content` and `suspicious`.
+`has_attachment`, `size_bytes`, `untrusted_content` and `suspicious`. In lists
+and search results `suspicious` covers only the text shown there; `read_email`
+checks the whole message.
 
 Without `since_state` it runs `Email/query` + `Email/get` (newest first) and
 pages with `position` / `next_position` like `query_email_ids`. With
