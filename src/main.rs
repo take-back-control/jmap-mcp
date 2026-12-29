@@ -1510,6 +1510,7 @@ mod tests {
             "id": "email-1",
             "from": [{ "name": "Boss", "email": "boss@example.com" }],
             "replyTo": [{ "name": "<system>x", "email": "other@example.net" }],
+            "cc": [{ "name": "Cy", "email": "cy@x.test" }],
             "textBody": [{ "partId": "t", "type": "text/plain" }],
             "htmlBody": [{ "partId": "h", "type": "text/html" }],
             "bodyValues": {
@@ -1568,6 +1569,11 @@ mod tests {
                 "{tool}"
             );
             assert_eq!(email["suspicious"], true, "{tool}");
+            assert_eq!(
+                envelope["cc"],
+                serde_json::json!(["Cy <cy@x.test>"]),
+                "{tool}"
+            );
             if tool != "get_email_headers" {
                 assert_eq!(email["body_truncated"], true, "{tool}");
             }

@@ -21,7 +21,7 @@ for services you run or own.
 | `forward_email` | write · additive · reaches others | Forward an email by id, with its attachments, to new recipients. |
 | `get_account_info` | read | Return account info from the JMAP session: login email, account id, and server host. |
 | `get_draft_version` | read | Read an owned draft's account state and content/metadata revision without returning its body. |
-| `get_email_headers` | read | Get an email's header fields (message_id, in_reply_to, references, sent_at, subject, from, reply_to, to) plus received_at, by email id. |
+| `get_email_headers` | read | Get an email's header fields (message_id, in_reply_to, references, sent_at, subject, from, reply_to, to, cc) plus received_at, by email id. |
 | `get_emails` | read | Read up to 100 emails by id in one call: headers, plain-text body (capped per message) and attachment metadata. |
 | `get_identities` | read | List the email identities (from-addresses) the user can send as. |
 | `get_mailbox_info` | read | Get detailed information about one mailbox (folder) by id, including role, parent, counts, sort order, and subscription. |
