@@ -74,6 +74,17 @@ pub struct Invitation {
     pub more_in_file: Option<usize>,
 }
 
+const CALENDAR: &str = "text/calendar";
+
+/// Whether an `Email` with its `attachments` has a calendar file.
+pub fn is_attached(email: &serde_json::Value) -> bool {
+    let files = email["attachments"].as_array();
+    files.into_iter().flatten().any(|file| {
+        let kind = file["type"].as_str().unwrap_or_default();
+        kind.eq_ignore_ascii_case(CALENDAR)
+    })
+}
+
 /// Name, parameters and value of a line; a colon in quotes belongs to a parameter.
 fn property(line: &str) -> Option<(&str, &str, &str)> {
     let mut quoted = false;
@@ -477,7 +488,7 @@ impl JmapMcpService {
         let calendars: Vec<_> = attachments
             .filter(|file| {
                 let kind = file.content_type.as_deref().unwrap_or_default();
-                kind.eq_ignore_ascii_case("text/calendar")
+                kind.eq_ignore_ascii_case(CALENDAR)
                     && file.size.is_none_or(|size| size <= MAX_CALENDAR_BYTES)
             })
             .take(MAX_CALENDARS.min(budget.files))
@@ -491,7 +502,7 @@ impl JmapMcpService {
             let download = self.jmap.download_blob(
                 token,
                 &blob,
-                "text/calendar",
+                CALENDAR,
                 "invitation.ics",
                 MAX_CALENDAR_BYTES,
             );
@@ -692,6 +703,15 @@ mod tests {
         let rest = changed.replace("RECURRENCE-ID", "RECURRENCE-ID;RANGE=THISANDFUTURE");
         let rest = read(rest.as_bytes()).unwrap().0;
         assert!(rest.from_this_date_on && !rest.one_date_of_series);
+    }
+
+    #[test]
+    fn a_list_marks_mails_with_a_calendar_file() {
+        let mail = |kind: &str| serde_json::json!({ "attachments": [{ "type": kind }] });
+        assert!(is_attached(&mail("Text/Calendar")));
+        assert!(!is_attached(&mail("text/plain")));
+        assert!(!is_attached(&serde_json::json!({ "attachments": null })));
+        assert!(!is_attached(&serde_json::json!({})));
     }
 
     #[test]
