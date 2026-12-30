@@ -36,6 +36,12 @@ pub struct Invitation {
     /// `REQUEST` asks for an answer, `CANCEL` calls the event off, `REPLY` is somebody's answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    /// With `REPLY`: `accepted`, `tentative` (maybe), `declined` or `delegated`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<&'static str>,
+    /// Whose answer it is, as the file says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_from: Option<String>,
     /// The event does not take place.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
@@ -303,6 +309,26 @@ struct Event {
     cancelled: bool,
     one_date: bool,
     later_too: bool,
+    /// Each guest with the answer.
+    guests: Vec<(String, Option<&'static str>)>,
+}
+
+/// A calendar address without `mailto:`.
+fn address(value: &str) -> String {
+    let value = value.trim();
+    let scheme = value.get(..7).filter(|s| s.eq_ignore_ascii_case("mailto:"));
+    value[scheme.map_or(0, str::len)..].to_owned()
+}
+
+fn answer(parameters: &str) -> Option<&'static str> {
+    let status = parameters.split(';').find_map(|one| {
+        let (name, value) = one.split_once('=')?;
+        name.eq_ignore_ascii_case("PARTSTAT")
+            .then(|| value.trim_matches('"'))
+    })?;
+    ["accepted", "tentative", "declined", "delegated"]
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(status))
 }
 
 impl Event {
@@ -327,11 +353,8 @@ impl Event {
                     .any(|one| one.eq_ignore_ascii_case("RANGE=THISANDFUTURE"));
             }
             "STATUS" => self.cancelled = value.trim().eq_ignore_ascii_case("CANCELLED"),
-            "ORGANIZER" => {
-                let value = value.trim();
-                let scheme = value.get(..7).filter(|s| s.eq_ignore_ascii_case("mailto:"));
-                self.organizer = Some(value[scheme.map_or(0, str::len)..].to_owned());
-            }
+            "ORGANIZER" => self.organizer = Some(address(value)),
+            "ATTENDEE" => self.guests.push((address(value), answer(parameters))),
             _ => {}
         }
     }
@@ -412,6 +435,11 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     // The series itself rather than one of its changed dates.
     let main = events.iter().position(|event| !event.one_date).unwrap_or(0);
     let event = events.get(main)?;
+    // A reply names only the one who answers.
+    let (answer_from, answer) = match event.guests.as_slice() {
+        [(who, answer)] if method.as_deref() == Some("REPLY") => (Some(who.clone()), *answer),
+        _ => (None, None),
+    };
     let mut suspicious = false;
     let mut field = |text: Option<String>| {
         let text = text?;
@@ -422,6 +450,8 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     let shown = Invitation {
         cancelled: event.cancelled || method.as_deref() == Some("CANCEL"),
         method: field(method),
+        answer,
+        answer_from: field(answer_from),
         title: field(event.title.clone()),
         start: field(event.start.as_ref().map(|start| start.show(&changes))),
         end: field(event.last(&changes).map(|end| end.show(&changes))),
@@ -662,6 +692,28 @@ mod tests {
         let rest = changed.replace("RECURRENCE-ID", "RECURRENCE-ID;RANGE=THISANDFUTURE");
         let rest = read(rest.as_bytes()).unwrap().0;
         assert!(rest.from_this_date_on && !rest.one_date_of_series);
+    }
+
+    #[test]
+    fn a_reply_says_who_answered_what() {
+        let reply = |method: &str, guests: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\nMETHOD:{method}\nBEGIN:VEVENT\nDTSTART:20270109T080000Z\n\
+                 {guests}END:VEVENT\nEND:VCALENDAR\n"
+            );
+            let read = read(ics.as_bytes()).unwrap().0;
+            (read.answer, read.answer_from)
+        };
+        let mira =
+            "ATTENDEE;CN=\"Das; Mira\";partstat=Declined;RSVP=TRUE:MAILTO:mira.das@kanjo.sg\n";
+        let who = Some("mira.das@kanjo.sg".to_owned());
+        assert_eq!(reply("REPLY", mira), (Some("declined"), who.clone()));
+        let odd = mira.replace("Declined", "X-LATER");
+        assert_eq!(reply("REPLY", &odd), (None, who));
+        // The guests of an invitation, and more than one in a reply, are no answer.
+        assert_eq!(reply("REQUEST", mira), (None, None));
+        assert_eq!(reply("REPLY", &mira.repeat(2)), (None, None));
+        assert_eq!(reply("REPLY", ""), (None, None));
     }
 
     #[test]
