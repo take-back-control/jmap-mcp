@@ -831,7 +831,7 @@ fn read_email_get_args(account_id: &str, email_id: &str) -> Value {
         "accountId": account_id,
         "ids": [email_id],
         "properties": ["from","replyTo","to","cc","subject","receivedAt","keywords",
-                       "threadId","textBody","htmlBody","bodyValues",
+                       "threadId","mailboxIds","textBody","htmlBody","bodyValues",
                        "attachments"],
         "fetchTextBodyValues": true,
         "fetchHTMLBodyValues": true,
@@ -980,9 +980,16 @@ fn attachment_texts(email: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|text| text.and_then(Value::as_str))
 }
 
-/// Whether the sender has the domain of `user`. Only then can this mailbox have sent it, and
-/// the mail server is not asked about anybody else's.
-fn sent_from_here(email: &Value, user: &str) -> bool {
+/// Whether this mailbox can have sent the email: it is in one of the `sent` mailboxes, or the
+/// sender has the domain of `user`. The mail server is not asked about the delivery of others.
+fn sent_from_here(email: &Value, user: &str, sent: &[Value]) -> bool {
+    let is_in = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| email["mailboxIds"][id] == true)
+    };
+    if sent.iter().any(is_in) {
+        return true;
+    }
     let domain = |address: &str| {
         address
             .rsplit_once('@')
@@ -1588,14 +1595,26 @@ impl JmapMcpService {
                 .call(
                     &token.header_value(),
                     &[CAP_CORE, CAP_MAIL],
-                    vec![(
-                        "Email/get",
-                        read_email_get_args(&account_id, &params.email_id),
-                        "g",
-                    )],
+                    vec![
+                        (
+                            "Email/get",
+                            read_email_get_args(&account_id, &params.email_id),
+                            "g",
+                        ),
+                        (
+                            "Mailbox/query",
+                            json!({ "accountId": account_id, "filter": { "role": "sent" } }),
+                            "s",
+                        ),
+                    ],
                 )
                 .await
                 .map_err(map_jmap_err)?;
+            let sent = resps
+                .iter()
+                .find(|(name, _, _)| name == "Mailbox/query")
+                .and_then(|(_, answer, _)| answer["ids"].as_array().cloned())
+                .unwrap_or_default();
             let email = resps
                 .into_iter()
                 .find(|(n, _, _)| n == "Email/get")
@@ -1635,7 +1654,7 @@ impl JmapMcpService {
                     .chain(attachment_texts(&email)),
             );
             let attachments = attachment_summaries(&email);
-            let delivery = if sent_from_here(&email, &user) {
+            let delivery = if sent_from_here(&email, &user, &sent) {
                 self.delivery(&token.header_value(), &account_id, &params.email_id)
                     .await
             } else {
@@ -1656,7 +1675,10 @@ impl JmapMcpService {
                 body_truncated: cut_here || text_body_server_truncated(&email),
                 body_html: html.escaped,
                 body_html_truncated: html.truncated,
-                suspicious: verdict.suspicious || html.suspicious || envelope_suspicious,
+                suspicious: verdict.suspicious
+                    || html.suspicious
+                    || envelope_suspicious
+                    || delivery.iter().any(|to| to.suspicious),
                 untrusted_content: true,
                 attachments,
                 delivery,
