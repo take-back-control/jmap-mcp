@@ -114,6 +114,9 @@ pub struct ReplyEmailParams {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ReplyEmailResult {
+    /// Id of the sent reply.
+    pub email_id: String,
+    /// The same id under its older name.
     pub reply_email_id: String,
     pub submission_id: String,
     /// The address the reply was sent as.
@@ -144,6 +147,9 @@ pub struct ForwardEmailParams {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ForwardEmailResult {
+    /// Id of the sent email.
+    pub email_id: String,
+    /// The same id under its older name.
     pub forward_email_id: String,
     pub submission_id: String,
     /// The address the forward was sent as.
@@ -468,6 +474,7 @@ impl JmapMcpService {
             self.mark_done(&token.header_value(), &account_id, &eid, "$answered")
                 .await;
             structured_result(&ReplyEmailResult {
+                email_id: reply_email_id.clone(),
                 reply_email_id,
                 submission_id,
                 from: from.email,
@@ -608,6 +615,7 @@ impl JmapMcpService {
             self.mark_done(&token.header_value(), &account_id, &eid, "$forwarded")
                 .await;
             structured_result(&ForwardEmailResult {
+                email_id: forward_email_id.clone(),
                 forward_email_id,
                 submission_id,
                 from: from.email,
@@ -1702,7 +1710,7 @@ mod tests {
         assert_eq!(
             out["result"]["structuredContent"],
             json!({
-                "reply_email_id": "E2", "submission_id": "S1", "from": "bob@example.com",
+                "email_id": "E2", "reply_email_id": "E2", "submission_id": "S1", "from": "bob@example.com",
                 "to": ["ticket@shop.test", "amy@x.test"], "cc": ["cc@x.test"]
             }),
             "{out}"
@@ -2134,7 +2142,7 @@ mod tests {
         .await;
         assert_eq!(
             out["result"]["structuredContent"],
-            json!({ "forward_email_id": "E2", "submission_id": "S1", "from": "bob@example.com" }),
+            json!({ "email_id": "E2", "forward_email_id": "E2", "submission_id": "S1", "from": "bob@example.com" }),
             "{out}"
         );
 

@@ -15,7 +15,7 @@ for services you run or own.
 | `create_mailbox` | write · additive | Create a new mailbox (folder), optionally nested under a parent mailbox id. |
 | `delete_email` | write · destructive | Move emails to the Trash mailbox by id. |
 | `delete_mailbox` | write · destructive | Permanently delete a mailbox (folder) by id. |
-| `download_attachment` | read | Download an email attachment by its blobId and return the bytes base64-encoded. |
+| `download_attachment` | read | Download an email attachment by its blobId, as bytes in base64 or, with `as_text`, as the text of a text, calendar, Office, OpenDocument or PDF file. |
 | `empty_spam` | write · destructive | Empty the Spam mailbox: permanently destroy every message that is in no other mailbox. |
 | `empty_trash` | write · destructive | Empty the Trash mailbox: permanently destroy every message that is in no other mailbox. |
 | `forward_email` | write · additive · reaches others | Forward an email by id, with its attachments, to new recipients. |

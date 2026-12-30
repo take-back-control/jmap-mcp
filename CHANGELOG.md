@@ -15,14 +15,18 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `search_emails` and `list_emails_since` take `has_attachment` for only the emails with attachments, and then name them.
 - `save_draft` needs only `in_reply_to` and `body` for a draft that answers an email: recipient, subject and sender come from that email. The answer names them.
 - `from` can be left out in every tool that sends or drafts. Your own address is used.
+- `download_attachment` takes `as_text` for the text of a text, calendar, Word, Excel, PowerPoint, OpenDocument or PDF file. Documents are read in a process of their own with limited time and memory.
+- `read_email` and `get_emails` show title, time, place and organizer of an attached invitation. The Calendar server's `respond_to_event` can answer it.
+- `reply_email` and `forward_email` also give the id of the sent email as `email_id`, like the other tools.
 
 ### Changed
 
 - `set_vacation_response` returns the auto-reply that was on before in `replaced` when it puts another in its place. `enabled: false` alone turns it off and keeps text and dates; before, it needed the text and cleared dates that were left out.
-- `suspicious` in searches and in `list_emails_since` is there only when it is true. Before, `false` looked as if the whole text had been checked. A search now checks the start of the text too.
+- `suspicious` in searches, in `list_recent_emails` and in `list_emails_since` is there only when it is true. Before, `false` looked as if the whole text had been checked. A search now checks the start of the text too.
 - Attachments that the sender marked as part of the text, such as a logo, have `is_inline` wherever attachments are listed. A file sent as an attachment never has it, also when it carries a Content-ID.
 - `send_email`, `send_email_with_attachments` and `send_email_with_url_attachment` say in `from` which address the email was sent as.
 - `get_vacation_response` and `replaced` show the subject and the formatted text that another program gave the auto-reply.
+- The `<email:message>` marker leaves out `mailbox`, which was always empty.
 - `send_email` says how a failed delivery shows.
 
 ## [0.8.0] - 2026-12-30

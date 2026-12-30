@@ -56,7 +56,8 @@ returned as an error, never as a fallback.
 It returns, per message, the envelope (with `reply_to`, where
 `reply_email` would send the answer), `mailbox_ids`, `keywords`,
 the plain-text body (wrapped, with `body_truncated` when it was cut) and
-attachment metadata. An email with only an HTML part is converted to text; when
+attachment metadata. A calendar file has `invitation` with its title, time,
+place and organizer; up to three small ones per message are read. An email with only an HTML part is converted to text; when
 its markup is longer than the cap, a second `Email/get` fetches up to 256 KiB of
 it. No HTML body; `read_email` still returns that. Results keep
 the order of `ids`; ids the server does not have are listed in `not_found`.
@@ -64,6 +65,14 @@ the order of `ids`; ids the server does not have are listed in `not_found`.
 A typical morning: one `list_emails_since` call with the stored `since_state`
 (or `received_after` = 24 hours ago on the first run), then one `get_emails`
 per 100 messages that need a full read.
+
+## Reading an attachment
+
+`download_attachment` with `as_text: true` returns the text of a text or calendar
+file, a Word, Excel, PowerPoint, OpenDocument or PDF file, 50,000 characters at a
+time; pass `text_next_offset` as `text_offset` for the rest. A document is read in
+a child process with an empty environment and limited time and memory, which needs
+a container limit of about 512 MiB. A scanned document has no text.
 
 ## Enumerating a mailbox with `query_email_ids`
 

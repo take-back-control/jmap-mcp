@@ -18,6 +18,7 @@ mod content_sandbox;
 #[cfg(test)]
 mod draft_tests;
 mod error_page;
+mod extract;
 mod html_text;
 mod http_log;
 mod jmap_client;
@@ -88,13 +89,26 @@ const SHUTDOWN_DRAIN: Duration = Duration::from_secs(8);
 const DEFAULT_LOG_FILTER: &str =
     "jmap_mcp=info,tower_http=info,axum=info,rmcp=warn,rmcp::service=error";
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    match std::env::args().nth(1).as_deref() {
+fn main() -> Result<()> {
+    // `jmap-mcp extract-text <format>` reads one document as a child of the
+    // server, before any runtime or setting exists; see `extract`.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(status) = extract::child_main(&args) {
+        std::process::exit(status);
+    }
+    match args.get(1).map(String::as_str) {
         None => {}
         Some("--check-config") => return check_config(),
         Some(other) => anyhow::bail!("unknown option {other}; the only one is --check-config"),
     }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     init_tracing();
     metrics::init();
     let cfg = Config::from_env()?;
