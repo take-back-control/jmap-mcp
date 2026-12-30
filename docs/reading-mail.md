@@ -14,6 +14,7 @@ Compact headers, up to 200 per call, each call one JMAP request:
 | --- | --- | --- |
 | `mailbox_id` | no | limit to one mailbox; omit for every mailbox |
 | `received_after` | no | `UTCDate` or a day; mail received **at or after** this instant |
+| `has_attachment` | no | only emails with attachments, with their names in `attachments`; calendar mail counts too |
 | `position` | no | zero-based index for the next page of a `received_after` listing |
 | `limit` | no | headers per call, `1`–`200` (default `100`) |
 | `since_state` | no | the `state` an earlier call returned |
@@ -21,9 +22,9 @@ Compact headers, up to 200 per call, each call one JMAP request:
 Each header carries `id`, `thread_id`, `mailbox_ids`, `from`, the first five
 `to` and `cc` addresses (`recipients_omitted` counts the rest), `subject`,
 `received_at`, `preview` (wrapped like any body text), `keywords`,
-`has_attachment`, `size_bytes`, `untrusted_content` and `suspicious`. In lists
-and search results `suspicious` covers only the text shown there; `read_email`
-checks the whole message.
+`has_attachment`, `size_bytes`, `untrusted_content` and, when it is true,
+`suspicious`. In lists and search results it covers only the text shown there and
+the start of the body; `read_email` checks the whole message.
 
 Without `since_state` it runs `Email/query` + `Email/get` (newest first) and
 pages with `position` / `next_position` like `query_email_ids`. With

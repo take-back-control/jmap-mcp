@@ -149,14 +149,15 @@ impl Respond for Backend {
                             s.state += 1;
                         }
                     }
-                    assert_eq!(a["fetchTextBodyValues"], true);
-                    assert!(
-                        a["properties"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|p| p == "blobId")
-                    );
+                    let asks = |name: &str| {
+                        let mut properties = a["properties"].as_array().unwrap().iter();
+                        properties.any(|p| p == name)
+                    };
+                    // The email that a draft answers is read for its envelope only.
+                    if !asks("messageId") {
+                        assert_eq!(a["fetchTextBodyValues"], true);
+                        assert!(asks("blobId"));
+                    }
                     if s.creates > 0 {
                         match s.fault {
                             Fault::AuthReadback => return ResponseTemplate::new(401),
@@ -380,6 +381,24 @@ async fn save_returns_verified_version_without_submitting() {
     assert_eq!(data(&reply)["email_id"], "new-1");
     assert_eq!(data(&reply)["state"], "2");
     assert_eq!(data(&reply)["revision"].as_str().unwrap().len(), 64);
+    b.assert_never_sent_or_destroyed();
+}
+#[tokio::test]
+async fn a_draft_that_answers_takes_the_rest_from_the_email() {
+    let (s, b) = setup(Fault::None).await;
+    let save = async |args| call_tool(harness_config(&s.uri()), "save_draft", args).await;
+    // One's own email: the answer goes where the email went.
+    let reply = save(json!({"body":"Hi","in_reply_to":"old"})).await;
+    assert_eq!(data(&reply)["from"], "bob@example.com");
+    assert_eq!(data(&reply)["to"], json!(["recipient@example.test"]));
+    assert_eq!(data(&reply)["subject"], "Re: Original");
+    let reply = save(json!({"body":"Hi","in_reply_to":"old","subject":"Other"})).await;
+    assert_eq!(data(&reply)["subject"], "Other");
+    let refused = save(json!({"body":"Hi","to":["recipient@example.test"]})).await;
+    assert!(
+        refused.to_string().contains("Give `to` and `subject`"),
+        "{refused}"
+    );
     b.assert_never_sent_or_destroyed();
 }
 #[tokio::test]

@@ -5,8 +5,9 @@
 //! changes conflict too (RFC 8620 §5.3), rather than weakening the race guard.
 
 use super::{
-    CAP_CORE, CAP_MAIL, ErrorData, JmapError, JmapMcpService, SaveDraftParams, SaveDraftResult,
-    UpdateDraftParams, UpdateDraftResult, Value, json, map_jmap_err, structured_result,
+    Answered, CAP_CORE, CAP_MAIL, ChosenFrom, DraftVersionResult, ErrorData, JmapError,
+    JmapMcpService, SaveDraftParams, SaveDraftResult, UpdateDraftParams, UpdateDraftResult, Value,
+    json, map_jmap_err, no_reply_recipient, sanitize_external_list, str_field, structured_result,
 };
 use sha2::{Digest, Sha256};
 
@@ -360,7 +361,7 @@ pub(super) async fn version(
     let snapshot = snapshots(service, token, &account, &[id]).await?.remove(0);
     draft_membership(&snapshot.email, &drafts)?;
     owned(service, token, &account, &snapshot.email, session_email).await?;
-    structured_result(&SaveDraftResult {
+    structured_result(&DraftVersionResult {
         email_id: id.to_owned(),
         state: snapshot.state,
         revision: revision(&account, &snapshot.email)?,
@@ -648,27 +649,76 @@ async fn create(
     Ok(id.to_owned())
 }
 
+/// Sender, recipients and subject of a new draft. What the call leaves out comes
+/// from the email it answers.
+async fn envelope(
+    service: &JmapMcpService,
+    token: &str,
+    account: &str,
+    params: &SaveDraftParams,
+    answered: &Answered,
+    session_email: Option<&str>,
+) -> Result<(ChosenFrom, Vec<String>, String), ErrorData> {
+    let from = params.from.as_deref();
+    if let (Some(to), Some(subject)) = (&params.to, &params.subject)
+        && (from.is_some() || answered.email_id.is_none())
+    {
+        let from = service
+            .resolve_submission_identity(token, account, from, &[], session_email)
+            .await?;
+        return Ok((from, to.clone(), subject.clone()));
+    }
+    let Some(email_id) = &answered.email_id else {
+        return Err(invalid(
+            "Give `to` and `subject`, or the id of the email to answer in `in_reply_to`. Nothing was saved",
+        ));
+    };
+    let reply = service
+        .reply_envelope(token, account, email_id, false, from, session_email)
+        .await?;
+    let to = match &params.to {
+        Some(to) => to.clone(),
+        None => reply
+            .to
+            .iter()
+            .filter_map(|to| str_field(to, "email"))
+            .collect(),
+    };
+    if to.is_empty() && params.to.is_none() {
+        return Err(no_reply_recipient());
+    }
+    for address in &to {
+        bare_address(address)?;
+    }
+    let subject = params.subject.clone().unwrap_or(reply.subject);
+    Ok((reply.from, to, subject))
+}
+
 pub(super) async fn save(
     service: &JmapMcpService,
     token: &str,
     params: SaveDraftParams,
     session_email: Option<&str>,
 ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-    bare_address(&params.from)?;
-    for address in &params.to {
+    if let Some(from) = &params.from {
+        bare_address(from)?;
+    }
+    for address in params.to.iter().flatten() {
         bare_address(address)?;
     }
     let body = normalize_body(&params.body)?;
-    let subject = normalize_subject(&params.subject)?;
+    if let Some(subject) = &params.subject {
+        normalize_subject(subject)?;
+    }
     let (account, drafts, _) = context(service, token).await?;
-    let from = service
-        .resolve_submission_identity(token, &account, Some(&params.from), &[], session_email)
-        .await?;
-    let mut email = json!({"mailboxIds":{drafts.clone():true},"keywords":{"$draft":true,"$seen":true},"from":[from.header()],"to":params.to.iter().map(|e|json!({"email":e})).collect::<Vec<_>>(),"subject":subject,"bodyValues":{"b":{"value":body,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
-    service
+    let answered = service
         .answered(token, &account, params.in_reply_to.as_deref())
-        .await?
-        .join(&mut email);
+        .await?;
+    let (from, to, subject) =
+        envelope(service, token, &account, &params, &answered, session_email).await?;
+    let subject = normalize_subject(&subject)?;
+    let mut email = json!({"mailboxIds":{drafts.clone():true},"keywords":{"$draft":true,"$seen":true},"from":[from.header()],"to":to.iter().map(|e|json!({"email":e})).collect::<Vec<_>>(),"subject":subject,"bodyValues":{"b":{"value":body,"isTruncated":false}},"textBody":[{"partId":"b","type":"text/plain"}]});
+    answered.join(&mut email);
     let id = create(service, token, &account, &email, None, None).await?;
     let snapshot = snapshots(service, token, &account, &[&id])
         .await
@@ -682,9 +732,14 @@ pub(super) async fn save(
         return Err(attention("created_content_mismatch", None, Some(&id)));
     }
     structured_result(&SaveDraftResult {
-        email_id: id,
-        state: snapshot.state,
-        revision: revision(&account, &snapshot.email)?,
+        version: DraftVersionResult {
+            email_id: id,
+            state: snapshot.state,
+            revision: revision(&account, &snapshot.email)?,
+        },
+        from: from.email,
+        to: sanitize_external_list(to),
+        subject: crate::content_sandbox::sanitize_external_text(&subject),
     })
 }
 

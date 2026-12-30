@@ -44,13 +44,13 @@ for services you run or own.
 | `rename_mailbox` | write · destructive | Rename an existing mailbox (folder) by id. |
 | `reply_email` | write · additive · reaches others | Reply to an email by id. The answer goes to `Reply-To` when the original has one; the result names the addresses used. |
 | `save_draft` | write · additive | Save a plain-text draft with bare addresses; never send. |
-| `search_emails` | read | Search emails by text, sender, date and unread state, in one mailbox or all. |
+| `search_emails` | read | Search emails by text, sender, date, unread state and attachments, in one mailbox or all. |
 | `send_email` | write · additive · reaches others | Send an email, plain-text or plain-text plus HTML. |
 | `send_email_with_attachments` | write · additive · reaches others | Send a plain-text email with attachments, about 3 MB in total. |
 | `send_email_with_url_attachment` | write · additive · reaches others | Send a plain-text email with one attachment fetched from a public HTTPS URL (SSRF-guarded). |
 | `set_audit_mailbox` | write · destructive | Designate a mailbox to receive envelope-only audit notes for every write this server makes. Kept in memory; set it again after a server restart. |
 | `set_keyword` | write · additive | Set a raw JMAP keyword (e.g. $flagged, $answered, or a custom label) on emails. |
-| `set_vacation_response` | write · destructive | Set the vacation auto-reply (out-of-office). Replaces the whole setting: omitted dates are cleared. |
+| `set_vacation_response` | write · destructive | Set the vacation auto-reply (out-of-office). Turning it on replaces the whole setting; the one that was on comes back. |
 | `subscribe_mailbox` | write · additive | Subscribe to a mailbox (folder) so it appears in subscribed-folder listings. |
 | `unset_keyword` | write · additive | Clear a raw JMAP keyword (e.g. $flagged, $answered, or a custom label) from emails. |
 | `unsubscribe_mailbox` | write · additive | Unsubscribe from a mailbox (folder) so it no longer appears in subscribed-folder listings. |

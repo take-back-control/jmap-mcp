@@ -49,8 +49,9 @@ pub struct AttachmentInput {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendWithAttachmentsParams {
-    /// From address (must be one of the caller's identities).
-    pub from: String,
+    /// From address, one of the user's own. Omit for the signed-in user's address.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Recipient email addresses.
     pub to: Vec<String>,
     /// Optional CC recipients.
@@ -136,12 +137,18 @@ pub struct ForwardEmailResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveDraftParams {
-    /// Bare From email address owned by the caller; no whitespace or display-name form.
-    pub from: String,
-    /// Bare recipient email addresses; no display names or groups.
-    pub to: Vec<String>,
-    /// Single-line subject without controls; leading spaces are stripped.
-    pub subject: String,
+    /// Bare From email address owned by the caller; no whitespace or display-name form. Omit for
+    /// the signed-in user's address, or the one that got the email `in_reply_to` names.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Bare recipient email addresses; no display names or groups. Omit with the id of an email in
+    /// `in_reply_to` to answer its sender.
+    #[serde(default)]
+    pub to: Option<Vec<String>>,
+    /// Single-line subject without controls; leading spaces are stripped. Omit with the id of an
+    /// email in `in_reply_to` for its subject with `Re: `.
+    #[serde(default)]
+    pub subject: Option<String>,
     /// Plain-text body up to 512 KiB after CRLF-to-LF normalization; LF/tab are the only controls accepted.
     pub body: String,
     /// Id of the email this one answers; a `message_id` from `get_email_headers` works too.
@@ -151,6 +158,16 @@ pub struct SaveDraftParams {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct SaveDraftResult {
+    #[serde(flatten)]
+    pub version: DraftVersionResult,
+    pub from: String,
+    /// With `subject`, from the original email where the call left them out, and then untrusted.
+    pub to: Vec<String>,
+    pub subject: String,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct DraftVersionResult {
     pub email_id: String,
     /// Account-wide Email state at verified readback.
     pub state: String,
@@ -259,7 +276,7 @@ impl JmapMcpService {
                 .resolve_submission_identity(
                     &token.header_value(),
                     &account_id,
-                    Some(&params.from),
+                    params.from.as_deref(),
                     &[],
                     session_email.as_deref(),
                 )
@@ -381,77 +398,25 @@ impl JmapMcpService {
                 .ok_or_else(|| ErrorData::internal_error("no Drafts mailbox found", None))?;
             let sent = Self::role_mailbox(&mailboxes, "sent");
 
-            // Fetch the parent's envelope + threading headers.
-            let mut parent = self
-                .get_email(
+            let ReplyEnvelope {
+                parent,
+                from,
+                to: to_objs,
+                cc: cc_objs,
+                subject,
+            } = self
+                .reply_envelope(
                     &token.header_value(),
                     &account_id,
                     &params.email_id,
-                    &[
-                        "from",
-                        "replyTo",
-                        "to",
-                        "cc",
-                        "subject",
-                        "messageId",
-                        "references",
-                    ],
+                    params.reply_to_all,
+                    params.from.as_deref(),
+                    session_email.as_deref(),
                 )
                 .await?;
-
-            let owned = self
-                .owned_addresses(&token.header_value(), &account_id)
-                .await
-                .map_err(map_jmap_err)?;
-            let sender = email_addresses(&parent, "from");
-            // Mail from a shared role address may be a colleague's.
-            let personal = || owned.iter().filter(|own| !is_role_address(&own.email));
-            let sent_by_me = personal().any(|own| sender.contains(&own.email.to_ascii_lowercase()));
-
-            // One's own shared address in Reply-To is for the others to answer.
-            let reply_to = email_addresses(&parent, "replyTo");
-            if sent_by_me
-                && reply_to
-                    .iter()
-                    .all(|to| owned.iter().any(|own| own.email.eq_ignore_ascii_case(to)))
-            {
-                parent["replyTo"] = Value::Null;
-            }
-
-            // Prefer an explicit `from`; else the address that sent one's own
-            // message; else the address this message was actually delivered to;
-            // else the signed-in user. Aliases are accepted; shared role
-            // addresses are refused.
-            let mut preferred = if sent_by_me { sender } else { Vec::new() };
-            preferred.extend(parent_addressed_identities(&parent));
-            let from = choose_from_address(
-                &owned,
-                params.from.as_deref(),
-                &preferred,
-                session_email.as_deref(),
-            )?;
-
-            let mut own: Vec<&str> = std::iter::once(from.email.as_str())
-                .chain(session_email.as_deref())
-                .collect();
-            if sent_by_me {
-                own.extend(personal().map(|own| own.email.as_str()));
-            }
-            let (to_objs, cc_objs) =
-                reply_recipients(&parent, params.reply_to_all, &own, sent_by_me);
             if to_objs.is_empty() {
-                return Err(ErrorData::invalid_params(
-                    "parent email has no resolvable reply recipient",
-                    None,
-                ));
+                return Err(no_reply_recipient());
             }
-
-            let parent_subject = str_field(&parent, "subject").unwrap_or_default();
-            let subject = if parent_subject.to_ascii_lowercase().starts_with("re:") {
-                parent_subject
-            } else {
-                format!("Re: {parent_subject}")
-            };
 
             let mut email_obj = json!({
                 "mailboxIds": { drafts.clone(): true },
@@ -647,7 +612,7 @@ impl JmapMcpService {
 
     /// Save a plain-text email as a draft (no submission).
     #[tool(
-        description = "Save a plain-text draft with bare addresses; never send. Returns verified email_id, state and revision. CRLF body lines normalize to LF. A partial/unknown outcome carries retry_safe:false: record any known draft ID and reconcile manually, never blindly create another.",
+        description = "Save a plain-text draft with bare addresses; never send. For a draft that answers an email, `in_reply_to` and `body` are enough. Returns verified email_id, state and revision. CRLF body lines normalize to LF. A partial/unknown outcome carries retry_safe:false: record any known draft ID and reconcile manually, never blindly create another.",
         annotations(
             title = "Save draft",
             read_only_hint = false,
@@ -965,6 +930,79 @@ impl JmapMcpService {
         Ok(Answered::email(&email, &id))
     }
 
+    /// Who an answer to `email_id` comes from and goes to, and its subject.
+    async fn reply_envelope(
+        &self,
+        token: &str,
+        account_id: &str,
+        email_id: &str,
+        to_all: bool,
+        from: Option<&str>,
+        session_email: Option<&str>,
+    ) -> Result<ReplyEnvelope, ErrorData> {
+        let properties = [
+            "from",
+            "replyTo",
+            "to",
+            "cc",
+            "subject",
+            "messageId",
+            "references",
+        ];
+        let mut parent = self
+            .get_email(token, account_id, email_id, &properties)
+            .await?;
+
+        let owned = self
+            .owned_addresses(token, account_id)
+            .await
+            .map_err(map_jmap_err)?;
+        let sender = email_addresses(&parent, "from");
+        // Mail from a shared role address may be a colleague's.
+        let personal = || owned.iter().filter(|own| !is_role_address(&own.email));
+        let sent_by_me = personal().any(|own| sender.contains(&own.email.to_ascii_lowercase()));
+
+        // One's own shared address in Reply-To is for the others to answer.
+        let reply_to = email_addresses(&parent, "replyTo");
+        if sent_by_me
+            && reply_to
+                .iter()
+                .all(|to| owned.iter().any(|own| own.email.eq_ignore_ascii_case(to)))
+        {
+            parent["replyTo"] = Value::Null;
+        }
+
+        // Prefer an explicit `from`; else the address that sent one's own
+        // message; else the address this message was actually delivered to;
+        // else the signed-in user. Aliases are accepted; shared role
+        // addresses are refused.
+        let mut preferred = if sent_by_me { sender } else { Vec::new() };
+        preferred.extend(parent_addressed_identities(&parent));
+        let from = choose_from_address(&owned, from, &preferred, session_email)?;
+
+        let mut own: Vec<&str> = std::iter::once(from.email.as_str())
+            .chain(session_email)
+            .collect();
+        if sent_by_me {
+            own.extend(personal().map(|own| own.email.as_str()));
+        }
+        let (to, cc) = reply_recipients(&parent, to_all, &own, sent_by_me);
+
+        let parent_subject = str_field(&parent, "subject").unwrap_or_default();
+        let subject = if parent_subject.to_ascii_lowercase().starts_with("re:") {
+            parent_subject
+        } else {
+            format!("Re: {parent_subject}")
+        };
+        Ok(ReplyEnvelope {
+            parent,
+            from,
+            to,
+            cc,
+            subject,
+        })
+    }
+
     pub(super) async fn mark_answered(&self, token: &str, account_id: &str, answered: &Answered) {
         if let Some(email_id) = &answered.email_id {
             self.mark_done(token, account_id, email_id, "$answered")
@@ -1019,6 +1057,20 @@ impl JmapMcpService {
 }
 
 // ----- module-level helpers -----
+
+/// What an answer takes from the email it answers.
+struct ReplyEnvelope {
+    parent: Value,
+    from: ChosenFrom,
+    /// Empty when the email names nobody to answer.
+    to: Vec<Value>,
+    cc: Vec<Value>,
+    subject: String,
+}
+
+fn no_reply_recipient() -> ErrorData {
+    ErrorData::invalid_params("parent email has no resolvable reply recipient", None)
+}
 
 /// The email that a new one answers, if any.
 #[derive(Default)]

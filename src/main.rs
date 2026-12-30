@@ -1182,7 +1182,7 @@ mod tests {
         let requests = stalwart.received_requests().await.unwrap();
         let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
         assert_eq!(
-            sent["methodCalls"][0][1]["update"]["singleton"],
+            sent["methodCalls"][1][1]["update"]["singleton"],
             serde_json::json!({
                 "isEnabled": true, "subject": null, "textBody": "Away",
                 "htmlBody": null, "fromDate": null, "toDate": null
@@ -1224,7 +1224,7 @@ mod tests {
             );
             let requests = stalwart.received_requests().await.unwrap();
             let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
-            let sent = &sent["methodCalls"][0][1]["update"]["singleton"];
+            let sent = &sent["methodCalls"][1][1]["update"]["singleton"];
             assert_eq!(sent["fromDate"], "2026-12-01T00:00:00Z");
             assert_eq!(sent["toDate"], "2026-12-31T00:00:00Z");
         }
@@ -1242,6 +1242,56 @@ mod tests {
             !requests[before..].iter().any(|r| r.method == "POST"),
             "nothing may be written"
         );
+    }
+
+    #[tokio::test]
+    async fn an_auto_reply_that_was_on_is_named_and_turning_it_off_keeps_it() {
+        let stalwart = mock_jmap(None).await;
+        let answers = serde_json::json!({ "methodResponses": [
+            ["VacationResponse/get", { "list": [{
+                "id": "singleton", "isEnabled": true, "textBody": "Skiing",
+                "fromDate": "2027-01-18T00:00:00Z", "toDate": null
+            }] }, "before"],
+            ["VacationResponse/set", { "updated": { "singleton": null } }, "v"]
+        ] });
+        answer(
+            &stalwart,
+            "VacationResponse/set",
+            wiremock::ResponseTemplate::new(200).set_body_json(answers),
+        )
+        .await;
+        let change = async |args| {
+            let config = harness_config(&stalwart.uri());
+            let out = call_tool(config, "set_vacation_response", args).await;
+            let requests = stalwart.received_requests().await.unwrap();
+            let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+            (
+                out["result"]["structuredContent"].clone(),
+                sent["methodCalls"][1][1]["update"]["singleton"].clone(),
+            )
+        };
+        let old = serde_json::json!({
+            "enabled": true, "message": "Skiing",
+            "from_date": "2027-01-18T00:00:00Z", "to_date": null
+        });
+
+        let (out, _) = change(serde_json::json!({ "enabled": true, "message": "Away" })).await;
+        assert_eq!(out["message"], "Away");
+        assert_eq!(out["replaced"], old);
+
+        let (out, sent) = change(serde_json::json!({ "enabled": false })).await;
+        assert_eq!(sent, serde_json::json!({ "isEnabled": false }));
+        assert_eq!(out["message"], "Skiing");
+        assert_eq!(out["from_date"], old["from_date"]);
+        assert!(out.get("replaced").is_none(), "{out}");
+
+        let out = call_tool(
+            harness_config(&stalwart.uri()),
+            "set_vacation_response",
+            serde_json::json!({ "enabled": true }),
+        )
+        .await;
+        assert!(out.to_string().contains("must not be empty"), "{out}");
     }
 
     #[tokio::test]
@@ -1274,7 +1324,7 @@ mod tests {
         assert_eq!(stored["to_date"], "2027-01-15T01:00:00Z", "{out}");
         let requests = stalwart.received_requests().await.unwrap();
         let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
-        let sent = &sent["methodCalls"][0][1]["update"]["singleton"];
+        let sent = &sent["methodCalls"][1][1]["update"]["singleton"];
         assert_eq!(sent["fromDate"], "2027-01-04T00:00:00Z");
         assert_eq!(sent["toDate"], "2027-01-15T01:00:00Z");
 

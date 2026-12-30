@@ -13,6 +13,47 @@ fn vacation_capability_unsupported(error: &JmapError) -> bool {
     )
 }
 
+/// The update is a patch. Turned on, it names every field, so that nothing of an
+/// earlier auto-reply stays; turned off, only what the call names.
+fn vacation_patch(asked: &VacationSetting) -> Value {
+    if asked.enabled {
+        return json!({
+            "isEnabled": true,
+            "subject": null,
+            "textBody": asked.message,
+            "htmlBody": null,
+            "fromDate": asked.from_date,
+            "toDate": asked.to_date,
+        });
+    }
+    let mut patch = json!({ "isEnabled": false });
+    for (key, value) in [
+        ("textBody", &asked.message),
+        ("fromDate", &asked.from_date),
+        ("toDate", &asked.to_date),
+    ] {
+        if let Some(value) = value {
+            patch[key] = json!(value);
+        }
+    }
+    patch
+}
+
+fn vacation_result(
+    mut now: VacationSetting,
+    before: Option<VacationSetting>,
+) -> SetVacationResponseResult {
+    if !now.enabled
+        && let Some(before) = &before
+    {
+        now.message = now.message.or_else(|| before.message.clone());
+        now.from_date = now.from_date.or_else(|| before.from_date.clone());
+        now.to_date = now.to_date.or_else(|| before.to_date.clone());
+    }
+    let replaced = before.filter(|before| before.enabled && now.enabled && *before != now);
+    SetVacationResponseResult { now, replaced }
+}
+
 fn map_vacation_set_error(error: JmapError) -> ErrorData {
     if vacation_capability_unsupported(&error) {
         ErrorData::invalid_params("vacation response not supported", None)
@@ -38,8 +79,10 @@ pub struct VacationResponseResult {
 pub struct SetVacationResponseParams {
     /// Whether the auto-reply is active.
     pub enabled: bool,
-    /// Plain-text body of the auto-reply.
-    pub message: String,
+    /// Plain-text body of the auto-reply. Required to turn it on; when turning it off, whatever is
+    /// left out stays stored.
+    #[serde(default)]
+    pub message: Option<String>,
     /// Start: a day (from 00:00 UTC) or a moment with its offset, such as
     /// `2027-01-04T09:00:00+08:00`.
     #[serde(default, alias = "start_date")]
@@ -52,10 +95,30 @@ pub struct SetVacationResponseParams {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct SetVacationResponseResult {
+    #[serde(flatten)]
+    pub now: VacationSetting,
+    /// The auto-reply that was on until now, when this call put another in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<VacationSetting>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct VacationSetting {
     pub enabled: bool,
-    pub message: String,
+    pub message: Option<String>,
     pub from_date: Option<String>,
     pub to_date: Option<String>,
+}
+
+impl VacationSetting {
+    fn stored(vacation: &Value) -> Self {
+        Self {
+            enabled: vacation["isEnabled"] == true,
+            message: str_field(vacation, "textBody"),
+            from_date: str_field(vacation, "fromDate"),
+            to_date: str_field(vacation, "toDate"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -303,9 +366,10 @@ impl JmapMcpService {
 
     /// Set (or clear) the server-side vacation auto-reply.
     #[tool(
-        description = "Set the vacation auto-reply (out-of-office). Replaces the whole setting: \
-                       omitted dates are cleared, so pass `from_date` and `to_date` from \
-                       `get_vacation_response` again to keep them. Errors with \
+        description = "Set the vacation auto-reply (out-of-office). There is only one: turning it \
+                       on replaces the whole setting, and omitted dates are cleared. An \
+                       auto-reply that was already on comes back in `replaced`; tell the user. \
+                       `enabled: false` alone turns it off and keeps the rest. Errors with \
                        invalid_params when the server lacks the capability.",
         annotations(
             title = "Set vacation response",
@@ -330,7 +394,11 @@ impl JmapMcpService {
             let from_date = utc_date("from_date", params.from_date.as_deref(), false)?;
             let to_date = utc_date("to_date", params.to_date.as_deref(), true)?;
             if params.enabled {
-                if params.message.trim().is_empty() {
+                if params
+                    .message
+                    .as_deref()
+                    .is_none_or(|text| text.trim().is_empty())
+                {
                     return Err(ErrorData::invalid_params(
                         "message must not be empty while the auto-reply is on",
                         None,
@@ -353,30 +421,34 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
 
-            // The update is a patch: a field left out would keep the value of
-            // an earlier response.
-            let singleton = json!({
-                "isEnabled": params.enabled,
-                "subject": null,
-                "textBody": params.message,
-                "htmlBody": null,
-                "fromDate": from_date,
-                "toDate": to_date,
-            });
+            let asked = VacationSetting {
+                enabled: params.enabled,
+                message: params.message,
+                from_date,
+                to_date,
+            };
+            let singleton = vacation_patch(&asked);
 
             let resps = self
                 .jmap
                 .call(
                     &token.header_value(),
                     &[CAP_CORE, CAP_VACATION],
-                    vec![(
-                        "VacationResponse/set",
-                        json!({
-                            "accountId": account_id,
-                            "update": { "singleton": singleton }
-                        }),
-                        "v",
-                    )],
+                    vec![
+                        (
+                            "VacationResponse/get",
+                            json!({ "accountId": account_id, "ids": Value::Null }),
+                            "before",
+                        ),
+                        (
+                            "VacationResponse/set",
+                            json!({
+                                "accountId": account_id,
+                                "update": { "singleton": singleton }
+                            }),
+                            "v",
+                        ),
+                    ],
                 )
                 .await
                 .map_err(map_vacation_set_error)?;
@@ -406,12 +478,11 @@ impl JmapMcpService {
                     None,
                 ));
             }
-            structured_result(&SetVacationResponseResult {
-                enabled: params.enabled,
-                message: params.message,
-                from_date,
-                to_date,
-            })
+            let before = resps
+                .iter()
+                .find(|(name, _, _)| name == "VacationResponse/get")
+                .map(|(_, answer, _)| VacationSetting::stored(&answer["list"][0]));
+            structured_result(&vacation_result(asked, before))
         }
         .instrument(span.clone())
         .await;

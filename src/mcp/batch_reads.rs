@@ -91,6 +91,10 @@ pub struct ListEmailsSinceParams {
     /// (`YYYY-MM-DDTHH:MM:SSZ`). Send it with `since_state` too, for when that can no longer be
     /// resumed.
     pub received_after: Option<String>,
+    /// Only emails with attachments, each with their names in `attachments`. Calendar mail
+    /// counts too: its invitation is one.
+    #[serde(default)]
+    pub has_attachment: bool,
     /// The previous call's `next_position`. Not used with `since_state`.
     pub position: Option<u32>,
     /// Maximum headers to return. Defaults to 100; values outside 1..=200 are
@@ -144,11 +148,16 @@ pub struct EmailHeader {
     /// JMAP keywords such as `$seen` and `$flagged`.
     pub keywords: Vec<String>,
     pub has_attachment: bool,
+    /// Only when the call asks for emails with attachments.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentSummary>,
     pub size_bytes: Option<u64>,
     /// `created` or `updated` in `changes` mode; null otherwise.
     pub change: Option<ChangeKind>,
     pub untrusted_content: bool,
-    /// Envelope fields or preview matched prompt-injection heuristics.
+    /// True when the texts above try to give orders. Missing otherwise, which clears nothing:
+    /// the whole text was not read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub suspicious: bool,
 }
 
@@ -159,7 +168,7 @@ pub struct ListEmailsSinceResult {
     /// `changes` mode only: ids destroyed since `since_state`.
     pub destroyed_ids: Vec<String>,
     /// `changes` mode only: changed emails dropped because they are outside
-    /// `mailbox_id` or older than `received_after`.
+    /// `mailbox_id`, older than `received_after` or without the attachments asked for.
     pub filtered_out: usize,
     /// Query modes: the index this page starts at.
     pub position: Option<u32>,
@@ -186,6 +195,7 @@ pub struct ListEmailsSinceResult {
 /// later edit to forget to check.
 struct ListRequest {
     mailbox_id: Option<String>,
+    has_attachment: bool,
     after: Option<UtcDate>,
     position: u32,
     limit: u32,
@@ -240,6 +250,7 @@ impl ListRequest {
         }
         Ok(Self {
             mailbox_id: params.mailbox_id.clone(),
+            has_attachment: params.has_attachment,
             after: params
                 .received_after
                 .as_deref()
@@ -263,7 +274,15 @@ impl ListRequest {
             // sends it.
             filter.insert("after".to_owned(), json!(a.text));
         }
+        if self.has_attachment {
+            filter.insert("hasAttachment".to_owned(), json!(true));
+        }
         Value::Object(filter)
+    }
+
+    fn properties(&self) -> Vec<&'static str> {
+        let names = self.has_attachment.then_some("attachments");
+        HEADER_PROPERTIES.iter().copied().chain(names).collect()
     }
 
     /// Whether a changed email belongs in the result. The query path filters
@@ -279,6 +298,9 @@ impl ListRequest {
                 .and_then(Value::as_object)
                 .is_none_or(|ids| ids.get(m).and_then(Value::as_bool) != Some(true))
         {
+            return false;
+        }
+        if self.has_attachment && email["hasAttachment"] != true {
             return false;
         }
         if let Some(after) = &self.after
@@ -404,7 +426,8 @@ fn email_header(email: &Value, change: Option<ChangeKind>) -> EmailHeader {
                 .chain(&raw_to)
                 .chain(&raw_cc)
                 .map(String::as_str)
-                .chain(raw_subject.as_deref()),
+                .chain(raw_subject.as_deref())
+                .chain(attachment_texts(email)),
         );
     let recipients_omitted = raw_to.len().saturating_sub(MAX_LISTED_RECIPIENTS)
         + raw_cc.len().saturating_sub(MAX_LISTED_RECIPIENTS);
@@ -426,6 +449,7 @@ fn email_header(email: &Value, change: Option<ChangeKind>) -> EmailHeader {
             .get("hasAttachment")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        attachments: attachment_summaries(email),
         size_bytes: email.get("size").and_then(Value::as_u64),
         change,
         untrusted_content: true,
@@ -470,7 +494,7 @@ fn query_calls(
             json!({
                 "accountId": account_id,
                 "#ids": { "resultOf": "q", "name": "Email/query", "path": "/ids" },
-                "properties": HEADER_PROPERTIES,
+                "properties": req.properties(),
             }),
             "g",
         ),
@@ -543,7 +567,7 @@ fn changes_calls(
         json!({
             "accountId": account_id,
             "#ids": { "resultOf": "c", "name": "Email/changes", "path": path },
-            "properties": HEADER_PROPERTIES,
+            "properties": req.properties(),
         })
     };
     let mut calls = vec![

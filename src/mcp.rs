@@ -980,6 +980,13 @@ fn attachment_texts(email: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|text| text.and_then(Value::as_str))
 }
 
+/// Whether a part belongs to the text, by its disposition or because the text can name it.
+fn is_inline(attachment: &Value) -> bool {
+    let text = |key: &str| attachment.get(key).and_then(Value::as_str);
+    text("disposition").is_some_and(|kind| kind.eq_ignore_ascii_case("inline"))
+        || text("cid").is_some()
+}
+
 fn attachment_summaries(email: &Value) -> Vec<AttachmentSummary> {
     let text = |att: &Value, key: &str| {
         str_field(att, key).map(|value| crate::content_sandbox::sanitize_external_text(&value))
@@ -994,6 +1001,7 @@ fn attachment_summaries(email: &Value) -> Vec<AttachmentSummary> {
             name: text(att, "name"),
             content_type: text(att, "type"),
             size: att.get("size").and_then(Value::as_u64),
+            is_inline: is_inline(att),
         })
         .collect()
 }
@@ -1096,6 +1104,9 @@ pub struct AttachmentSummary {
     pub name: Option<String>,
     pub content_type: Option<String>,
     pub size: Option<u64>,
+    /// Shown inside the text, such as a logo, and no file of its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_inline: bool,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -1130,8 +1141,9 @@ pub struct ReadEmailResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendEmailParams {
-    /// From address (must be one of the caller's identities).
-    pub from: String,
+    /// From address, one of the user's own. Omit for the signed-in user's address.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Recipient email addresses.
     pub to: Vec<String>,
     /// Addresses that get a copy.
@@ -1636,7 +1648,7 @@ impl JmapMcpService {
 
     /// Compose and send a plain-text email, filing the sent copy in Sent.
     #[tool(
-        description = "Send an email, plain-text or plain-text plus HTML, and file the copy in Sent.",
+        description = "Send an email, plain-text or plain-text plus HTML, and file the copy in Sent. An answer means the mail server took it, not that it arrived: a failed delivery comes back as an email in the inbox.",
         annotations(
             title = "Send email",
             read_only_hint = false,
@@ -1682,7 +1694,7 @@ impl JmapMcpService {
                 .resolve_submission_identity(
                     &token.header_value(),
                     &account_id,
-                    Some(&params.from),
+                    params.from.as_deref(),
                     &[],
                     session_email.as_deref(),
                 )
@@ -2030,7 +2042,7 @@ mod tests {
 
     fn send_params(body_text: &str, body_html: Option<&str>) -> SendEmailParams {
         SendEmailParams {
-            from: "bob@example.com".into(),
+            from: None,
             to: vec!["alice@example.com".into()],
             cc: Vec::new(),
             bcc: Vec::new(),

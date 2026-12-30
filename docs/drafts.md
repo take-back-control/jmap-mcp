@@ -3,6 +3,8 @@
 `save_draft` creates a plain-text draft and verifies it before returning its
 `email_id`, account Email `state`, and draft `revision`. `get_draft_version`
 returns the current state/revision for an owned draft without returning content.
+For a draft that answers an email, `in_reply_to` (its id) and `body` are enough:
+the recipient, the subject with `Re: ` and the sender come from that email.
 Neither tool submits mail. Existing send tools are separate; clients implementing
 a draft-only workflow must not expose them.
 

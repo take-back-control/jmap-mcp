@@ -2,6 +2,21 @@
 
 All notable changes are recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic version tags. Versions before 0.5.0 were not published here.
 
+## [Unreleased]
+
+### Added
+
+- `search_emails` and `list_emails_since` take `has_attachment` for only the emails with attachments, and then name them.
+- `save_draft` needs only `in_reply_to` and `body` for a draft that answers an email: recipient, subject and sender come from that email. The answer names them.
+- `from` can be left out in every tool that sends or drafts. Your own address is used.
+
+### Changed
+
+- `set_vacation_response` returns the auto-reply that was on before in `replaced` when it puts another in its place. `enabled: false` alone turns it off and keeps text and dates; before, it needed the text and cleared dates that were left out.
+- `suspicious` in searches and in `list_emails_since` is there only when it is true. Before, `false` looked as if the whole text had been checked. A search now checks the start of the text too.
+- Attachments that belong to the text, such as a logo, have `is_inline` wherever attachments are listed.
+- `send_email` says that a failed delivery comes back as an email in the inbox.
+
 ## [0.8.0] - 2026-12-30
 
 ### Before you upgrade

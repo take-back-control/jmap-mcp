@@ -107,8 +107,9 @@ pub struct DownloadAttachmentResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendEmailWithUrlAttachmentParams {
-    /// From address (must be one of the caller's identities).
-    pub from: String,
+    /// From address, one of the user's own. Omit for the signed-in user's address.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Recipient email addresses.
     pub to: Vec<String>,
     /// Email subject line.
@@ -315,7 +316,7 @@ impl JmapMcpService {
                 .resolve_submission_identity(
                     &token.header_value(),
                     &account_id,
-                    Some(&params.from),
+                    params.from.as_deref(),
                     &[],
                     session_email.as_deref(),
                 )
