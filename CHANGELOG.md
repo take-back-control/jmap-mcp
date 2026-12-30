@@ -18,6 +18,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `download_attachment` takes `as_text` for the text of a text, calendar, Word, Excel, PowerPoint, OpenDocument or PDF file. Documents are read in a process of their own with limited time and memory.
 - `read_email` and `get_emails` show title, time, place and organizer of an attached invitation, and so does the mail view. The Calendar server's `respond_to_event` can answer it.
 - `reply_email` and `forward_email` also give the id of the sent email as `email_id`, like the other tools.
+- `forward_email` says to whom it went and which files went along, and `list_recent_emails` shows `cc`.
 
 ### Changed
 

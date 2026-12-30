@@ -154,6 +154,9 @@ pub struct ForwardEmailResult {
     pub submission_id: String,
     /// The address the forward was sent as.
     pub from: String,
+    pub to: Vec<String>,
+    /// Names of the files that went along. The original sender chose them.
+    pub attachments: Vec<String>,
     #[serde(flatten)]
     pub recipients: Recipients,
 }
@@ -597,6 +600,15 @@ impl JmapMcpService {
                 list: [ { "partId": "b", "type": content_type } ]
             });
             let attachments = forward_attachments(&parent);
+            let names = attachments
+                .iter()
+                .map(|part| {
+                    str_field(part, "name").unwrap_or_else(|| {
+                        let kind = str_field(part, "type").unwrap_or_default();
+                        format!("unnamed file {kind}").trim_end().to_owned()
+                    })
+                })
+                .collect();
             if !attachments.is_empty() {
                 email_obj["attachments"] = Value::Array(attachments);
             }
@@ -619,6 +631,8 @@ impl JmapMcpService {
                 forward_email_id,
                 submission_id,
                 from: from.email,
+                to: params.to,
+                attachments: super::sanitize_external_list(names),
                 recipients,
             })
         }
@@ -2142,7 +2156,8 @@ mod tests {
         .await;
         assert_eq!(
             out["result"]["structuredContent"],
-            json!({ "email_id": "E2", "forward_email_id": "E2", "submission_id": "S1", "from": "bob@example.com" }),
+            json!({ "email_id": "E2", "forward_email_id": "E2", "submission_id": "S1", "from": "bob@example.com",
+                    "to": ["amy@x.test"], "attachments": ["invoice.pdf", "unnamed file image/png"] }),
             "{out}"
         );
 

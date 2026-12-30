@@ -1102,6 +1102,8 @@ pub struct EmailSummary {
     pub id: String,
     pub from: Vec<String>,
     pub to: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<String>,
     pub subject: Option<String>,
     pub received_at: Option<String>,
     pub keywords: Vec<String>,
@@ -1502,7 +1504,7 @@ impl JmapMcpService {
                             json!({
                                 "accountId": account_id,
                                 "#ids": { "resultOf": "q", "name": "Email/query", "path": "/ids" },
-                                "properties": ["from","to","subject","receivedAt","keywords","threadId"]
+                                "properties": ["from","to","cc","subject","receivedAt","keywords","threadId"]
                             }),
                             "g",
                         ),
@@ -1526,11 +1528,13 @@ impl JmapMcpService {
                 .map(|e| {
                     let raw_from = addrs(e, "from");
                     let raw_to = addrs(e, "to");
+                    let raw_cc = addrs(e, "cc");
                     let raw_subject = str_field(e, "subject");
                     let suspicious = external_texts_suspicious(
                         raw_from
                             .iter()
                             .chain(&raw_to)
+                            .chain(&raw_cc)
                             .map(String::as_str)
                             .chain(raw_subject.as_deref()),
                     );
@@ -1538,6 +1542,7 @@ impl JmapMcpService {
                         id: str_field(e, "id").unwrap_or_default(),
                         from: sanitize_external_list(raw_from),
                         to: sanitize_external_list(raw_to),
+                        cc: sanitize_external_list(raw_cc),
                         subject: raw_subject
                             .map(|value| crate::content_sandbox::sanitize_external_text(&value)),
                         received_at: str_field(e, "receivedAt"),
