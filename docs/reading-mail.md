@@ -21,7 +21,7 @@ Compact headers, up to 200 per call, each call one JMAP request:
 
 Each header carries `id`, `thread_id`, `mailbox_ids`, `from`, the first five
 `to` and `cc` addresses (`recipients_omitted` counts the rest), `subject`,
-`received_at`, `preview` (wrapped like any body text), `keywords`,
+`received_at`, `preview` (the first 160 characters), `keywords`,
 `has_attachment`, `size_bytes`, `untrusted_content` and, when it is true,
 `suspicious`. In lists and search results it covers only the text shown there and
 the start of the body; `read_email` checks the whole message.

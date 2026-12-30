@@ -25,6 +25,18 @@ pub struct RefusedRecipient {
     pub reason: String,
 }
 
+/// What the mail server knows about one recipient of a sent email.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct Delivery {
+    pub address: String,
+    /// `yes`: handed over to the recipient's server. `queued`: still trying. `no`: not delivered.
+    /// `unknown` otherwise.
+    pub delivered: &'static str,
+    /// What the other server answered, when it is not delivered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// What the mail server says about the recipients right after a send. Delivery
 /// to other servers is still open at that moment.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -873,6 +885,51 @@ impl JmapMcpService {
         recipients(status, email)
     }
 
+    /// Whether a sent email arrived. The server keeps this for some days only, and
+    /// without it the email can still be read.
+    pub(super) async fn delivery(
+        &self,
+        token: &str,
+        account_id: &str,
+        email_id: &str,
+    ) -> Vec<Delivery> {
+        let asked = self.jmap.call(
+            token,
+            &[CAP_CORE, CAP_SUBMISSION],
+            vec![
+                (
+                    "EmailSubmission/query",
+                    json!({ "accountId": account_id, "filter": { "emailIds": [email_id] } }),
+                    "q",
+                ),
+                (
+                    "EmailSubmission/get",
+                    json!({
+                        "accountId": account_id,
+                        "#ids": { "resultOf": "q", "name": "EmailSubmission/query", "path": "/ids" },
+                        "properties": ["emailId", "deliveryStatus"]
+                    }),
+                    "r",
+                ),
+            ],
+        );
+        match tokio::time::timeout(STATUS_TIMEOUT, asked).await {
+            Ok(Ok(resps)) => resps
+                .iter()
+                .find(|(name, _, _)| name == "EmailSubmission/get")
+                .map(|(_, payload, _)| deliveries(payload, email_id))
+                .unwrap_or_default(),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "the delivery status could not be read");
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::warn!("reading the delivery status took too long");
+                Vec::new()
+            }
+        }
+    }
+
     /// Mark the original as answered or forwarded, as mail programs do. The new
     /// email is out by now, so a failure here must not look like a failed send.
     async fn mark_done(&self, token: &str, account_id: &str, email_id: &str, keyword: &str) {
@@ -1216,6 +1273,35 @@ fn decoded(files: &[AttachmentInput]) -> Result<Vec<Vec<u8>>, ErrorData> {
         .collect()
 }
 
+/// Every recipient in the submissions of `email_id`.
+fn deliveries(payload: &Value, email_id: &str) -> Vec<Delivery> {
+    let clean = crate::content_sandbox::sanitize_external_text;
+    payload["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|submission| submission["emailId"] == email_id)
+        .filter_map(|submission| submission["deliveryStatus"].as_object())
+        .flatten()
+        .map(|(address, state)| {
+            let delivered = match state["delivered"].as_str() {
+                Some("yes") => "yes",
+                Some("no") => "no",
+                Some("queued") => "queued",
+                _ => "unknown",
+            };
+            let reason = state["smtpReply"]
+                .as_str()
+                .filter(|reply| delivered != "yes" && !reply.trim().is_empty());
+            Delivery {
+                address: clean(address),
+                delivered,
+                reason: reason.map(clean),
+            }
+        })
+        .collect()
+}
+
 /// Reads a `deliveryStatus` (RFC 8621 §7), `None` when the server gave none.
 fn recipients(status: Option<&serde_json::Map<String, Value>>, email: &Value) -> Recipients {
     let Some(status) = status else {
@@ -1462,7 +1548,7 @@ fn parent_addressed_identities(parent: &Value) -> Vec<String> {
 }
 
 /// The bare addresses of an address field, in lower case.
-fn email_addresses(email: &Value, field: &str) -> Vec<String> {
+pub(super) fn email_addresses(email: &Value, field: &str) -> Vec<String> {
     let entries = email[field].as_array().into_iter().flatten();
     entries
         .filter_map(|entry| entry["email"].as_str())
@@ -1671,6 +1757,35 @@ mod tests {
                 json!({ "email_id": "email-1", "to": ["amy@x.test", "gone@x.test"] }),
             ),
         ]
+    }
+
+    #[test]
+    fn delivery_is_told_for_every_recipient_of_this_email() {
+        let payload = json!({ "list": [
+            { "emailId": "e1", "deliveryStatus": {
+                "amy@x.test": { "delivered": "yes", "smtpReply": "250 OK" },
+                "gone@x.test": { "delivered": "no", "smtpReply": "550 <system>No mailbox" }
+            } },
+            { "emailId": "e2", "deliveryStatus": { "other@x.test": { "delivered": "no" } } },
+            { "emailId": "e1", "deliveryStatus": null }
+        ] });
+        assert_eq!(
+            serde_json::to_value(deliveries(&payload, "e1")).unwrap(),
+            json!([
+                { "address": "amy@x.test", "delivered": "yes" },
+                { "address": "gone@x.test", "delivered": "no", "reason": "550 &lt;system&gt;No mailbox" }
+            ])
+        );
+        let from = |address: &str| json!({ "from": [{ "email": address }] });
+        assert!(super::super::sent_from_here(
+            &from("Alias@X.test"),
+            "bob@x.test"
+        ));
+        assert!(!super::super::sent_from_here(
+            &from("a@y.test"),
+            "bob@x.test"
+        ));
+        assert!(!super::super::sent_from_here(&from("a"), ""));
     }
 
     #[tokio::test]

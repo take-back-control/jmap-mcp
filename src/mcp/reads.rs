@@ -148,7 +148,7 @@ pub struct SearchEmailHit {
     pub received_at: Option<String>,
     /// Names of the mailboxes that hold the email. A deleted one is in the trash.
     pub mailboxes: Vec<String>,
-    /// Sandboxed search snippet, when the server returned one.
+    /// The passage that was found, when the server returned one.
     pub snippet: Option<String>,
     /// Only when the search asks for emails with attachments.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -162,7 +162,7 @@ pub struct SearchEmailHit {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct SearchEmailsResult {
-    pub results: Vec<SearchEmailHit>,
+    pub emails: Vec<SearchEmailHit>,
     pub total: u64,
 }
 
@@ -489,33 +489,23 @@ impl JmapMcpService {
                 .await
                 .map_err(map_jmap_err)?;
 
-            let results: Vec<SearchEmailHit> = list
+            let emails: Vec<SearchEmailHit> = list
                 .iter()
                 .map(|e| {
                     let id = str_field(e, "id").unwrap_or_default();
                     let raw_from = addrs(e, "from");
                     let raw_subject = str_field(e, "subject");
                     let mailbox_ids = super::batch_reads::mailbox_ids_of(e);
-                    let snippet_verdict =
-                        snippets.get(&id).filter(|raw| !raw.is_empty()).map(|raw| {
-                            crate::content_sandbox::evaluate(
-                                mailbox_ids.first().map(String::as_str),
-                                raw_from.first().map(String::as_str),
-                                Some(&id),
-                                raw,
-                            )
-                        });
-                    let suspicious = snippet_verdict
-                        .as_ref()
-                        .is_some_and(|verdict| verdict.suspicious)
-                        || external_texts_suspicious(
-                            raw_from
-                                .iter()
-                                .map(String::as_str)
-                                .chain(raw_subject.as_deref())
-                                .chain(e.get("preview").and_then(Value::as_str))
-                                .chain(attachment_texts(e)),
-                        );
+                    let snippet = snippets.get(&id).filter(|raw| !raw.is_empty());
+                    let suspicious = external_texts_suspicious(
+                        raw_from
+                            .iter()
+                            .map(String::as_str)
+                            .chain(raw_subject.as_deref())
+                            .chain(snippet.map(String::as_str))
+                            .chain(e.get("preview").and_then(Value::as_str))
+                            .chain(attachment_texts(e)),
+                    );
                     SearchEmailHit {
                         id,
                         thread_id: str_field(e, "threadId"),
@@ -528,15 +518,16 @@ impl JmapMcpService {
                             .iter()
                             .map(|id| mailbox_names.get(id).unwrap_or(id).clone())
                             .collect(),
-                        snippet: snippet_verdict.map(|verdict| verdict.wrapped),
+                        snippet: snippet
+                            .map(|text| crate::content_sandbox::sanitize_external_text(text)),
                         attachments: attachment_summaries(e),
                         untrusted_content: true,
                         suspicious,
                     }
                 })
                 .collect();
-            let n = results.len();
-            Ok::<_, ErrorData>((structured_result(&SearchEmailsResult { results, total }), n))
+            let n = emails.len();
+            Ok::<_, ErrorData>((structured_result(&SearchEmailsResult { emails, total }), n))
         }
         .instrument(span.clone())
         .await

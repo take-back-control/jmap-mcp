@@ -375,13 +375,7 @@ async fn a_day_of_mail_is_two_list_calls() {
     );
     assert_eq!(first["mailbox_ids"], json!(["mb-inbox"]));
     assert_eq!(first["keywords"], json!(["$seen"]));
-    assert!(
-        first["preview"]
-            .as_str()
-            .unwrap()
-            .contains("trust=\"external\""),
-        "{first}"
-    );
+    assert_eq!(first["preview"], "short preview");
 
     let out = call_tool(
         cfg,
@@ -718,7 +712,7 @@ async fn a_search_needs_no_text_and_combines_its_conditions() {
         ),
     ] {
         let out = call_tool(harness_config(&server.uri()), "search_emails", args.clone()).await;
-        let results = &ok(&out)["results"];
+        let results = &ok(&out)["emails"];
         assert_eq!(ids(results), expected, "{args}");
         for hit in results.as_array().unwrap() {
             let archived = hit["id"] == "e-0003";

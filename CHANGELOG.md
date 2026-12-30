@@ -4,8 +4,14 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- `search_emails` returns its list as `emails`, like the other tools. Before, it was `results`.
+- `preview` and `snippet` come without the `<email:message>` marker, like subjects. `untrusted_content` and `suspicious` stay. A preview has at most 160 characters.
+
 ### Added
 
+- `read_email` says in `delivery` whether an email you sent reached each recipient, for as long as the mail server keeps the record. The view shows who did not get it.
 - `search_emails` and `list_emails_since` take `has_attachment` for only the emails with attachments, and then name them.
 - `save_draft` needs only `in_reply_to` and `body` for a draft that answers an email: recipient, subject and sender come from that email. The answer names them.
 - `from` can be left out in every tool that sends or drafts. Your own address is used.
@@ -17,7 +23,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - Attachments that the sender marked as part of the text, such as a logo, have `is_inline` wherever attachments are listed. A file sent as an attachment never has it, also when it carries a Content-ID.
 - `send_email`, `send_email_with_attachments` and `send_email_with_url_attachment` say in `from` which address the email was sent as.
 - `get_vacation_response` and `replaced` show the subject and the formatted text that another program gave the auto-reply.
-- `send_email` says that a failed delivery comes back as an email in the inbox.
+- `send_email` says how a failed delivery shows.
 
 ## [0.8.0] - 2026-12-30
 
