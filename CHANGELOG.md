@@ -16,7 +16,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `save_draft` needs only `in_reply_to` and `body` for a draft that answers an email: recipient, subject and sender come from that email. The answer names them.
 - `from` can be left out in every tool that sends or drafts. Your own address is used.
 - `download_attachment` takes `as_text` for the text of a text, calendar, Word, Excel, PowerPoint, OpenDocument or PDF file. Documents are read in a process of their own with limited time and memory.
-- `read_email` and `get_emails` show title, time, place and organizer of an attached invitation. The Calendar server's `respond_to_event` can answer it.
+- `read_email` and `get_emails` show title, time, place and organizer of an attached invitation, and so does the mail view. The Calendar server's `respond_to_event` can answer it.
 - `reply_email` and `forward_email` also give the id of the sent email as `email_id`, like the other tools.
 
 ### Changed

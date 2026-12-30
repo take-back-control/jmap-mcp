@@ -1136,7 +1136,8 @@ pub struct AttachmentSummary {
     /// The sender marked it as part of the text, such as a logo. It can still be a file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_inline: bool,
-    /// In `read_email` and `get_emails`: what a calendar file asks for.
+    /// In `read_email` and `get_emails`: what a calendar file asks for. One that could not
+    /// be read in time has none; `download_attachment` with `as_text` shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invitation: Option<invitation::Invitation>,
 }
@@ -1662,7 +1663,11 @@ impl JmapMcpService {
             );
             let mut attachments = attachment_summaries(&email);
             let odd_invitation = self
-                .add_invitations(&token.header_value(), attachments.iter_mut())
+                .add_invitations(
+                    &token.header_value(),
+                    attachments.iter_mut(),
+                    &mut invitation::Budget::default(),
+                )
                 .await;
             let delivery = if sent_from_here(&email, &user, &sent) {
                 self.delivery(&token.header_value(), &account_id, &params.email_id)
