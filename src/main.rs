@@ -1249,7 +1249,8 @@ mod tests {
         let stalwart = mock_jmap(None).await;
         let answers = serde_json::json!({ "methodResponses": [
             ["VacationResponse/get", { "list": [{
-                "id": "singleton", "isEnabled": true, "textBody": "Skiing",
+                "id": "singleton", "isEnabled": true, "subject": "Out", "textBody": "Skiing",
+                "htmlBody": "<p>Call Ann</p>",
                 "fromDate": "2027-01-18T00:00:00Z", "toDate": null
             }] }, "before"],
             ["VacationResponse/set", { "updated": { "singleton": null } }, "v"]
@@ -1271,8 +1272,8 @@ mod tests {
             )
         };
         let old = serde_json::json!({
-            "enabled": true, "message": "Skiing",
-            "from_date": "2027-01-18T00:00:00Z", "to_date": null
+            "enabled": true, "subject": "Out", "message": "Skiing",
+            "html_body": "<p>Call Ann</p>", "from_date": "2027-01-18T00:00:00Z", "to_date": null
         });
 
         let (out, _) = change(serde_json::json!({ "enabled": true, "message": "Away" })).await;
@@ -1283,6 +1284,14 @@ mod tests {
         assert_eq!(sent, serde_json::json!({ "isEnabled": false }));
         assert_eq!(out["message"], "Skiing");
         assert_eq!(out["from_date"], old["from_date"]);
+        assert_eq!(out["html_body"], old["html_body"]);
+        let (out, sent) = change(serde_json::json!({ "enabled": false, "message": "Later" })).await;
+        assert_eq!(sent["htmlBody"], serde_json::Value::Null);
+        assert!(sent.as_object().unwrap().contains_key("htmlBody"));
+        assert!(
+            out.get("html_body").is_none() && out["subject"] == "Out",
+            "{out}"
+        );
         assert!(out.get("replaced").is_none(), "{out}");
 
         let out = call_tool(

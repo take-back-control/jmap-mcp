@@ -36,6 +36,10 @@ fn vacation_patch(asked: &VacationSetting) -> Value {
             patch[key] = json!(value);
         }
     }
+    if asked.message.is_some() {
+        // The formatted text would still be the old one.
+        patch["htmlBody"] = Value::Null;
+    }
     patch
 }
 
@@ -46,7 +50,11 @@ fn vacation_result(
     if !now.enabled
         && let Some(before) = &before
     {
-        now.message = now.message.or_else(|| before.message.clone());
+        if now.message.is_none() {
+            now.message.clone_from(&before.message);
+            now.html_body.clone_from(&before.html_body);
+        }
+        now.subject.clone_from(&before.subject);
         now.from_date = now.from_date.or_else(|| before.from_date.clone());
         now.to_date = now.to_date.or_else(|| before.to_date.clone());
     }
@@ -66,10 +74,8 @@ fn map_vacation_set_error(error: JmapError) -> ErrorData {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct VacationResponseResult {
-    pub enabled: bool,
-    pub message: Option<String>,
-    pub from_date: Option<String>,
-    pub to_date: Option<String>,
+    #[serde(flatten)]
+    pub now: VacationSetting,
     /// Whether the server advertises the vacation-response capability.
     pub supported: bool,
 }
@@ -105,7 +111,13 @@ pub struct SetVacationResponseResult {
 #[derive(Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct VacationSetting {
     pub enabled: bool,
+    /// Subject of the reply, set in another program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     pub message: Option<String>,
+    /// Formatted text of the reply, set in another program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html_body: Option<String>,
     pub from_date: Option<String>,
     pub to_date: Option<String>,
 }
@@ -114,7 +126,9 @@ impl VacationSetting {
     fn stored(vacation: &Value) -> Self {
         Self {
             enabled: vacation["isEnabled"] == true,
+            subject: str_field(vacation, "subject"),
             message: str_field(vacation, "textBody"),
+            html_body: str_field(vacation, "htmlBody"),
             from_date: str_field(vacation, "fromDate"),
             to_date: str_field(vacation, "toDate"),
         }
@@ -325,10 +339,7 @@ impl JmapMcpService {
                 Ok(resps) => resps,
                 Err(error) if vacation_capability_unsupported(&error) => {
                     return structured_result(&VacationResponseResult {
-                        enabled: false,
-                        message: None,
-                        from_date: None,
-                        to_date: None,
+                        now: VacationSetting::stored(&Value::Null),
                         supported: false,
                     });
                 }
@@ -339,13 +350,7 @@ impl JmapMcpService {
                 .find(|(n, _, _)| n == "VacationResponse/get")
                 .and_then(|(_, p, _)| list_of(p)?.into_iter().next());
             structured_result(&VacationResponseResult {
-                enabled: vacation
-                    .as_ref()
-                    .and_then(|v| v.get("isEnabled").and_then(Value::as_bool))
-                    .unwrap_or(false),
-                message: vacation.as_ref().and_then(|v| str_field(v, "textBody")),
-                from_date: vacation.as_ref().and_then(|v| str_field(v, "fromDate")),
-                to_date: vacation.as_ref().and_then(|v| str_field(v, "toDate")),
+                now: VacationSetting::stored(&vacation.unwrap_or_default()),
                 supported: true,
             })
         }
@@ -367,8 +372,8 @@ impl JmapMcpService {
     /// Set (or clear) the server-side vacation auto-reply.
     #[tool(
         description = "Set the vacation auto-reply (out-of-office). There is only one: turning it \
-                       on replaces the whole setting, and omitted dates are cleared. An \
-                       auto-reply that was already on comes back in `replaced`; tell the user. \
+                       on replaces the whole setting, also a subject and formatted text from \
+                       another program, and omitted dates are cleared. An auto-reply that was already on comes back in `replaced`; tell the user. \
                        `enabled: false` alone turns it off and keeps the rest. Errors with \
                        invalid_params when the server lacks the capability.",
         annotations(
@@ -423,7 +428,9 @@ impl JmapMcpService {
 
             let asked = VacationSetting {
                 enabled: params.enabled,
+                subject: None,
                 message: params.message,
+                html_body: None,
                 from_date,
                 to_date,
             };

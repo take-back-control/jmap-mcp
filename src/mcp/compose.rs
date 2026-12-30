@@ -49,7 +49,8 @@ pub struct AttachmentInput {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendWithAttachmentsParams {
-    /// From address, one of the user's own. Omit for the signed-in user's address.
+    /// From address, one of the user's own. Omit for the signed-in user's address, or
+    /// the only personal one if that is not on this mailbox.
     #[serde(default)]
     pub from: Option<String>,
     /// Recipient email addresses.
@@ -74,6 +75,8 @@ pub struct SendWithAttachmentsParams {
 pub struct SendWithAttachmentsResult {
     pub email_id: String,
     pub submission_id: String,
+    /// The address the email was sent as.
+    pub from: String,
     pub attachment_ids: Vec<String>,
     #[serde(flatten)]
     pub recipients: Recipients,
@@ -138,7 +141,8 @@ pub struct ForwardEmailResult {
 #[serde(deny_unknown_fields)]
 pub struct SaveDraftParams {
     /// Bare From email address owned by the caller; no whitespace or display-name form. Omit for
-    /// the signed-in user's address, or the one that got the email `in_reply_to` names.
+    /// the signed-in user's address, or with the id of an email in `in_reply_to` for the one that
+    /// got it.
     #[serde(default)]
     pub from: Option<String>,
     /// Bare recipient email addresses; no display names or groups. Omit with the id of an email in
@@ -338,6 +342,7 @@ impl JmapMcpService {
             structured_result(&SendWithAttachmentsResult {
                 email_id,
                 submission_id,
+                from: from.email,
                 attachment_ids,
                 recipients,
             })
@@ -992,7 +997,7 @@ impl JmapMcpService {
         let subject = if parent_subject.to_ascii_lowercase().starts_with("re:") {
             parent_subject
         } else {
-            format!("Re: {parent_subject}")
+            format!("Re: {parent_subject}").trim_end().to_owned()
         };
         Ok(ReplyEnvelope {
             parent,
@@ -1681,6 +1686,7 @@ mod tests {
             let out = send_with(tool, args, template).await;
             let result = &out["result"]["structuredContent"];
             assert_eq!(result["submission_id"], "S1", "{out}");
+            assert_eq!(result["from"], "bob@example.com", "{out}");
             assert_eq!(
                 result["refused"],
                 json!([

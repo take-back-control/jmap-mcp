@@ -980,11 +980,14 @@ fn attachment_texts(email: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|text| text.and_then(Value::as_str))
 }
 
-/// Whether a part belongs to the text, by its disposition or because the text can name it.
+/// Whether a part belongs to the text, by its disposition, or without one because
+/// the text can name it. Some programs give every attachment such a name.
 fn is_inline(attachment: &Value) -> bool {
     let text = |key: &str| attachment.get(key).and_then(Value::as_str);
-    text("disposition").is_some_and(|kind| kind.eq_ignore_ascii_case("inline"))
-        || text("cid").is_some()
+    text("disposition").map_or_else(
+        || text("cid").is_some(),
+        |kind| kind.eq_ignore_ascii_case("inline"),
+    )
 }
 
 fn attachment_summaries(email: &Value) -> Vec<AttachmentSummary> {
@@ -1104,7 +1107,7 @@ pub struct AttachmentSummary {
     pub name: Option<String>,
     pub content_type: Option<String>,
     pub size: Option<u64>,
-    /// Shown inside the text, such as a logo, and no file of its own.
+    /// The sender marked it as part of the text, such as a logo. It can still be a file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_inline: bool,
 }
@@ -1141,7 +1144,8 @@ pub struct ReadEmailResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendEmailParams {
-    /// From address, one of the user's own. Omit for the signed-in user's address.
+    /// From address, one of the user's own. Omit for the signed-in user's address, or
+    /// the only personal one if that is not on this mailbox.
     #[serde(default)]
     pub from: Option<String>,
     /// Recipient email addresses.
@@ -1217,6 +1221,8 @@ fn build_email_object(
 pub struct SendEmailResult {
     pub email_id: String,
     pub submission_id: String,
+    /// The address the email was sent as.
+    pub from: String,
     #[serde(flatten)]
     pub recipients: compose::Recipients,
 }
@@ -1726,6 +1732,7 @@ impl JmapMcpService {
             structured_result(&SendEmailResult {
                 email_id,
                 submission_id,
+                from: from.email,
                 recipients,
             })
         }
@@ -2039,6 +2046,17 @@ impl ServerHandler for JmapMcpService {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attachment_with_a_content_id_is_no_part_of_the_text() {
+        let part = |disposition: Value, cid: Value| {
+            is_inline(&json!({ "disposition": disposition, "cid": cid }))
+        };
+        assert!(!part(json!("attachment"), json!("a@x.test")));
+        assert!(part(json!("Inline"), Value::Null));
+        assert!(part(Value::Null, json!("a@x.test")));
+        assert!(!part(Value::Null, Value::Null));
+    }
 
     fn send_params(body_text: &str, body_html: Option<&str>) -> SendEmailParams {
         SendEmailParams {

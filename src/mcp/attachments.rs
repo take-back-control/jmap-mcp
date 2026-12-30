@@ -107,7 +107,8 @@ pub struct DownloadAttachmentResult {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendEmailWithUrlAttachmentParams {
-    /// From address, one of the user's own. Omit for the signed-in user's address.
+    /// From address, one of the user's own. Omit for the signed-in user's address, or
+    /// the only personal one if that is not on this mailbox.
     #[serde(default)]
     pub from: Option<String>,
     /// Recipient email addresses.
@@ -129,6 +130,8 @@ pub struct SendEmailWithUrlAttachmentResult {
     pub email_id: String,
     /// The `EmailSubmission` id for the send.
     pub submission_id: String,
+    /// The address the email was sent as.
+    pub from: String,
     /// The JMAP blob id of the uploaded attachment.
     pub blob_id: String,
     #[serde(flatten)]
@@ -363,6 +366,7 @@ impl JmapMcpService {
             structured_result(&SendEmailWithUrlAttachmentResult {
                 email_id,
                 submission_id,
+                from: from.email,
                 blob_id,
                 recipients,
             })
