@@ -26,7 +26,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - Attachments that the sender marked as part of the text, such as a logo, have `is_inline` wherever attachments are listed. A file sent as an attachment never has it, also when it carries a Content-ID.
 - `send_email`, `send_email_with_attachments` and `send_email_with_url_attachment` say in `from` which address the email was sent as.
 - `get_vacation_response` and `replaced` show the subject and the formatted text that another program gave the auto-reply.
-- The `<email:message>` marker leaves out `mailbox`, which was always empty.
+- The `<email:message>` marker leaves out `mailbox`, which was always empty, and an unknown sender.
 - `send_email` says how a failed delivery shows.
 
 ## [0.8.0] - 2026-12-30

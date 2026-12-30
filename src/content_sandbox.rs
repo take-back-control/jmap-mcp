@@ -98,9 +98,11 @@ fn wrap_body(
     let mailbox = mailbox.map_or_else(String::new, |name| {
         format!("mailbox=\"{}\" ", attr_escape(name))
     });
+    let sender = sender.map_or_else(String::new, |from| {
+        format!("from=\"{}\" ", attr_escape(from))
+    });
     format!(
-        "<email:message {mailbox}from=\"{sender}\" id=\"{email_id}\" trust=\"external\">\n{escaped}\n</email:message>",
-        sender = attr_escape(sender.unwrap_or("")),
+        "<email:message {mailbox}{sender}id=\"{email_id}\" trust=\"external\">\n{escaped}\n</email:message>",
         email_id = attr_escape(email_id.unwrap_or("")),
     )
 }
@@ -241,7 +243,7 @@ mod tests {
     fn wrap_handles_missing_envelope_fields() {
         let v = evaluate(None, None, None, "body");
         assert!(!v.wrapped.contains("mailbox"));
-        assert!(v.wrapped.contains(r#"from="""#));
+        assert!(!v.wrapped.contains("from="));
         assert!(v.wrapped.contains(r#"id="""#));
     }
 
