@@ -32,6 +32,7 @@ impl Default for Budget {
 
 /// The event of a calendar file. The sender wrote all of it.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[allow(clippy::struct_excessive_bools)] // independent facts, each a field of the tool result
 pub struct Invitation {
     /// `REQUEST` asks for an answer, `CANCEL` calls the event off, `REPLY` is somebody's answer.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,6 +43,10 @@ pub struct Invitation {
     /// Whose answer it is, as the file says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer_from: Option<String>,
+    /// The mail came from another address than that: an assistant or alias may have sent it, or
+    /// somebody who only claims to be this guest.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub answer_not_from_sender: bool,
     /// The event does not take place.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
@@ -446,8 +451,12 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     // The series itself rather than one of its changed dates.
     let main = events.iter().position(|event| !event.one_date).unwrap_or(0);
     let event = events.get(main)?;
-    // A reply names only the one who answers.
-    let (answer_from, answer) = match event.guests.as_slice() {
+    // A reply names only the one who answers, and the guest who sends that person instead.
+    let mut guests = event.guests.clone();
+    if guests.len() > 1 {
+        guests.retain(|(_, answer)| *answer != Some("delegated"));
+    }
+    let (answer_from, answer) = match guests.as_slice() {
         [(who, answer)] if method.as_deref() == Some("REPLY") => (Some(who.clone()), *answer),
         _ => (None, None),
     };
@@ -463,6 +472,7 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
         method: field(method),
         answer,
         answer_from: field(answer_from),
+        answer_not_from_sender: false,
         title: field(event.title.clone()),
         start: field(event.start.as_ref().map(|start| start.show(&changes))),
         end: field(event.last(&changes).map(|end| end.show(&changes))),
@@ -476,12 +486,23 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     Some((shown, suspicious))
 }
 
+/// Whether none of `from`, each `Name <address>` or an address, is `address`.
+fn is_from_another(from: &[String], address: &str) -> bool {
+    !from.iter().any(|sender| {
+        // The name can hold any address.
+        let sent = sender.rsplit('<').next().unwrap_or_default();
+        let sent = sent.trim_end_matches('>').trim();
+        sent.eq_ignore_ascii_case(address.trim())
+    })
+}
+
 impl JmapMcpService {
     /// Reads the calendar files among `attachments`, and says whether one is
-    /// suspicious. A file that cannot be read stays a plain attachment.
+    /// suspicious. A file that cannot be read stays a plain attachment. `from` sent the mail.
     pub(crate) async fn add_invitations(
         &self,
         token: &str,
+        from: &[String],
         attachments: impl Iterator<Item = &mut AttachmentSummary> + Send,
         budget: &mut Budget,
     ) -> bool {
@@ -511,8 +532,11 @@ impl JmapMcpService {
                 break;
             };
             let event = bytes.ok().and_then(|bytes| read(&bytes));
-            if let Some((invitation, odd)) = event {
+            if let Some((mut invitation, odd)) = event {
                 suspicious |= odd;
+                let who = invitation.answer_from.as_deref();
+                invitation.answer_not_from_sender =
+                    who.is_some_and(|who| is_from_another(from, who));
                 file.invitation = Some(invitation);
             }
         }
@@ -734,6 +758,23 @@ mod tests {
         assert_eq!(reply("REQUEST", mira), (None, None));
         assert_eq!(reply("REPLY", &mira.repeat(2)), (None, None));
         assert_eq!(reply("REPLY", ""), (None, None));
+        // Somebody else comes instead of a guest.
+        let sent = "ATTENDEE;PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:mira.das@kanjo.sg\":mailto:c@kanjo.sg\n";
+        let comes = mira.replace("Declined", "ACCEPTED;DELEGATED-FROM=\"mailto:c@kanjo.sg\"");
+        let who = Some("mira.das@kanjo.sg".to_owned());
+        assert_eq!(reply("REPLY", &(comes + sent)), (Some("accepted"), who));
+        let who = Some("c@kanjo.sg".to_owned());
+        assert_eq!(reply("REPLY", sent), (Some("delegated"), who));
+    }
+
+    #[test]
+    fn a_reply_that_somebody_else_sent_is_marked() {
+        let other = |from: &str| is_from_another(&[from.to_owned()], "mira.das@kanjo.sg");
+        assert!(!other("Mira <Mira.Das@kanjo.sg>"));
+        assert!(!other("mira.das@kanjo.sg"));
+        assert!(other("mira.das@kanjo.sg <mallory@evil.test>"));
+        assert!(other("<mira.das@kanjo.sg> <mallory@evil.test>"));
+        assert!(is_from_another(&[], "mira.das@kanjo.sg"));
     }
 
     #[test]

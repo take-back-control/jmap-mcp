@@ -1676,6 +1676,7 @@ impl JmapMcpService {
             let odd_invitation = self
                 .add_invitations(
                     &token.header_value(),
+                    &raw_from,
                     attachments.iter_mut(),
                     &mut invitation::Budget::default(),
                 )

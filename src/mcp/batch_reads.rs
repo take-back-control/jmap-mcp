@@ -1038,7 +1038,12 @@ impl JmapMcpService {
             let mut budget = super::invitation::Budget::default();
             for email in &mut out.emails {
                 email.suspicious |= self
-                    .add_invitations(&auth, email.attachments.iter_mut(), &mut budget)
+                    .add_invitations(
+                        &auth,
+                        &email.from,
+                        email.attachments.iter_mut(),
+                        &mut budget,
+                    )
                     .await;
             }
             let n = out.emails.len();
