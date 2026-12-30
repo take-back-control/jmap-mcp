@@ -48,6 +48,7 @@ function invitation(event) {
   const kind = event.cancelled ? "Called off" : KIND[event.method] || "Event", more = event.more_in_file;
   return h("section", { class: "invite", "aria-label": kind },
     h("span", { class: "muted" }, kind), h("strong", {}, bare(event.title) || "No title"),
+    event.out_of_date && h("span", { class: "warn small" }, "A later update replaced this"),
     event.start && h("span", {}, span(event) + (event.repeats ? ", repeats" : "") + (event.one_date_of_series ? ", only this date of a series" : event.from_this_date_on ? ", this date of a series and all later ones" : "")), event.location && h("span", {}, bare(event.location)),
     event.organizer && h("span", { class: "muted" }, "Organizer: " + bare(event.organizer)),
     more > 0 && h("span", { class: "muted" }, `The file has ${more} more event${more === 1 ? "" : "s"} or changed date${more === 1 ? "" : "s"}.`));

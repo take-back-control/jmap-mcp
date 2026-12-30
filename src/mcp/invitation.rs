@@ -101,6 +101,8 @@ fn unescape(value: &str) -> String {
 enum Clock {
     Utc,
     Zone(String),
+    /// A zone and its offset at that time, where the clock shows the hour twice.
+    Fixed(String, String),
     Unknown,
 }
 
@@ -164,13 +166,16 @@ impl Moment {
                     .ok()?;
                 let begun = time.checked_add(days).ok()?;
                 let hours = length.try_weeks(0).and_then(|span| span.try_days(0)).ok()?;
-                let mut end = begun.checked_add(hours).ok()?;
+                let end = begun.checked_add(hours).ok()?;
                 if let Clock::Zone(zone) = clock
                     && let Some(before) = minutes(offset(changes, zone, begun))
-                    && let Some(after) = minutes(offset(changes, zone, end))
+                    && let Some(shown) = offset(changes, zone, end)
+                    && let Some(after) = minutes(Some(shown.clone()))
+                    && after != before
                 {
                     let shift = Span::new().try_minutes(after - before).ok()?;
-                    end = end.checked_add(shift).ok()?;
+                    let end = end.checked_add(shift).ok()?;
+                    return Some(Self::Time(end, Clock::Fixed(zone.clone(), shown)));
                 }
                 Some(Self::Time(end, clock.clone()))
             }
@@ -187,6 +192,7 @@ impl Moment {
                 match clock {
                     Clock::Utc => format!("{shown}Z"),
                     Clock::Unknown => shown.to_string(),
+                    Clock::Fixed(zone, offset) => format!("{shown}{offset} ({zone})"),
                     Clock::Zone(zone) => {
                         let offset = offset(changes, zone, *time).unwrap_or_default();
                         format!("{shown}{offset} ({zone})")
@@ -610,6 +616,20 @@ mod tests {
                 shown.contains(&format!("T{end}+01:00")),
                 "{length}: {shown}"
             );
+        }
+        // In the hour that comes twice, the second one.
+        for (begins, length, end) in [
+            ("000000", "PT1H30M", "01:30+01:00"),
+            ("000000", "PT2H30M", "01:30+00:00"),
+            ("013000", "PT1H", "01:30+00:00"),
+            ("000000", "PT4H", "03:00+00:00"),
+        ] {
+            let ics = format!(
+                "{zone}BEGIN:VEVENT\nDTSTART;TZID=GMT Standard Time:20271031T{begins}\n\
+                 DURATION:{length}\nEND:VEVENT\n"
+            );
+            let shown = read(ics.as_bytes()).unwrap().0.end.unwrap();
+            assert!(shown.contains(&format!("T{end}")), "{length}: {shown}");
         }
         // Not understood, so nothing is claimed.
         for odd in [
