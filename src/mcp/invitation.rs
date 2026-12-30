@@ -59,6 +59,9 @@ pub struct Invitation {
     /// This is about one date of a series, not about the others.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub one_date_of_series: bool,
+    /// This is about one date of a series and all later ones.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub from_this_date_on: bool,
     /// How many more events or changed dates the file holds. `download_attachment` with
     /// `as_text` shows them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -150,11 +153,25 @@ impl Moment {
         Self::Time(time, zone.map_or(Clock::Unknown, Clock::Zone))
     }
 
-    fn after(&self, length: &Span) -> Option<Self> {
+    /// Days count on the clock; hours are real ones, also over a clock change.
+    fn after(&self, length: &Span, changes: &[Change]) -> Option<Self> {
         match self {
             Self::Day(day) => day.checked_add(*length).ok().map(Self::Day),
             Self::Time(time, clock) => {
-                let end = time.checked_add(*length).ok()?;
+                let days = Span::new()
+                    .try_weeks(length.get_weeks())
+                    .and_then(|span| span.try_days(length.get_days()))
+                    .ok()?;
+                let begun = time.checked_add(days).ok()?;
+                let hours = length.try_weeks(0).and_then(|span| span.try_days(0)).ok()?;
+                let mut end = begun.checked_add(hours).ok()?;
+                if let Clock::Zone(zone) = clock
+                    && let Some(before) = minutes(offset(changes, zone, begun))
+                    && let Some(after) = minutes(offset(changes, zone, end))
+                {
+                    let shift = Span::new().try_minutes(after - before).ok()?;
+                    end = end.checked_add(shift).ok()?;
+                }
                 Some(Self::Time(end, clock.clone()))
             }
             Self::Other(_) => None,
@@ -207,7 +224,10 @@ impl Change {
             }
         }
         let (month, (nth, weekday)) = (month.ok_or(())?, weekday.ok_or(())?);
-        for year in [at.year(), at.year() - 1] {
+        // UNTIL is in UTC, so by the zone's own clock the last time can be a day later.
+        let until = until.map(|day| day.tomorrow().unwrap_or(day));
+        let latest = until.map_or_else(|| at.year(), |day| day.year().min(at.year()));
+        for year in [latest, latest - 1] {
             let date = Date::new(year, month, 1)
                 .and_then(|date| date.nth_weekday_of_month(nth, weekday))
                 .map_err(|_| ())?;
@@ -252,6 +272,18 @@ fn offset(changes: &[Change], zone: &str, at: DateTime) -> Option<String> {
         .then(|| format!("{}{}:{}", &offset[..1], &digits[..2], &digits[2..4]))
 }
 
+/// `+08:00` in minutes.
+fn minutes(offset: Option<String>) -> Option<i64> {
+    let offset = offset?;
+    let (hours, rest) = offset.get(1..)?.split_once(':')?;
+    let minutes = hours.parse::<i64>().ok()? * 60 + rest.parse::<i64>().ok()?;
+    Some(if offset.starts_with('-') {
+        -minutes
+    } else {
+        minutes
+    })
+}
+
 /// A `VEVENT` as it is written.
 #[derive(Default)]
 struct Event {
@@ -264,6 +296,7 @@ struct Event {
     repeats: Option<String>,
     cancelled: bool,
     one_date: bool,
+    later_too: bool,
 }
 
 impl Event {
@@ -281,7 +314,12 @@ impl Event {
                     .filter(|span: &Span| !span.is_negative());
             }
             "RRULE" => self.repeats = Some(value.to_owned()),
-            "RECURRENCE-ID" => self.one_date = true,
+            "RECURRENCE-ID" => {
+                self.one_date = true;
+                self.later_too = parameters
+                    .split(';')
+                    .any(|one| one.eq_ignore_ascii_case("RANGE=THISANDFUTURE"));
+            }
             "STATUS" => self.cancelled = value.trim().eq_ignore_ascii_case("CANCELLED"),
             "ORGANIZER" => {
                 let value = value.trim();
@@ -293,12 +331,12 @@ impl Event {
     }
 
     /// The end as people say it: a calendar file names the day after the last one.
-    fn last(&self) -> Option<Moment> {
+    fn last(&self, changes: &[Change]) -> Option<Moment> {
         let length = self.length.as_ref();
         let end = self
             .end
             .clone()
-            .or_else(|| self.start.as_ref()?.after(length?))?;
+            .or_else(|| self.start.as_ref()?.after(length?, changes))?;
         let (Some(Moment::Day(start)), Moment::Day(end)) = (&self.start, &end) else {
             return Some(end);
         };
@@ -380,11 +418,12 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
         method: field(method),
         title: field(event.title.clone()),
         start: field(event.start.as_ref().map(|start| start.show(&changes))),
-        end: field(event.last().map(|end| end.show(&changes))),
+        end: field(event.last(&changes).map(|end| end.show(&changes))),
         location: field(event.location.clone()),
         organizer: field(event.organizer.clone()),
         repeats: field(event.repeats.clone()),
-        one_date_of_series: event.one_date,
+        one_date_of_series: event.one_date && !event.later_too,
+        from_this_date_on: event.later_too,
         more_in_file: (events.len() > 1).then(|| events.len() - 1),
     };
     Some((shown, suspicious))
@@ -551,6 +590,27 @@ mod tests {
         ] {
             assert_eq!(start(zone, at), shown);
         }
+        // Summer time that ended for good, as in China.
+        let ended = "BEGIN:VTIMEZONE\nTZID:GMT Standard Time\nBEGIN:STANDARD\n\
+            DTSTART:19890917T000000\nTZOFFSETTO:+0800\n\
+            RRULE:FREQ=YEARLY;UNTIL=19910914T170000Z;BYMONTH=9;BYDAY=3SU\nEND:STANDARD\n\
+            BEGIN:DAYLIGHT\nDTSTART:19910414T000000\nTZOFFSETTO:+0900\nEND:DAYLIGHT\nEND:VTIMEZONE\n";
+        assert_eq!(
+            start(ended, "20270109T100000"),
+            "2027-01-09T10:00+08:00 (GMT Standard Time)"
+        );
+        // Hours are real ones, days those of the clock.
+        for (length, end) in [("PT6H", "06:00"), ("P1D", "23:00"), ("P1DT1H", "00:00")] {
+            let ics = format!(
+                "{zone}BEGIN:VEVENT\nDTSTART;TZID=GMT Standard Time:20270327T230000\n\
+                 DURATION:{length}\nEND:VEVENT\n"
+            );
+            let shown = read(ics.as_bytes()).unwrap().0.end.unwrap();
+            assert!(
+                shown.contains(&format!("T{end}+01:00")),
+                "{length}: {shown}"
+            );
+        }
         // Not understood, so nothing is claimed.
         for odd in [
             "FREQ=MONTHLY",
@@ -579,6 +639,9 @@ mod tests {
         assert!(!both.cancelled && !both.one_date_of_series);
         let one = read(changed.as_bytes()).unwrap().0;
         assert!(one.cancelled && one.one_date_of_series && one.more_in_file.is_none());
+        let rest = changed.replace("RECURRENCE-ID", "RECURRENCE-ID;RANGE=THISANDFUTURE");
+        let rest = read(rest.as_bytes()).unwrap().0;
+        assert!(rest.from_this_date_on && !rest.one_date_of_series);
     }
 
     #[test]

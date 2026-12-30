@@ -157,6 +157,9 @@ pub struct ForwardEmailResult {
     pub to: Vec<String>,
     /// Names of the files that went along. The original sender chose them.
     pub attachments: Vec<String>,
+    /// A file name looks like an attempt to give instructions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub suspicious: bool,
     #[serde(flatten)]
     pub recipients: Recipients,
 }
@@ -600,7 +603,7 @@ impl JmapMcpService {
                 list: [ { "partId": "b", "type": content_type } ]
             });
             let attachments = forward_attachments(&parent);
-            let names = attachments
+            let names: Vec<String> = attachments
                 .iter()
                 .map(|part| {
                     str_field(part, "name").unwrap_or_else(|| {
@@ -632,6 +635,7 @@ impl JmapMcpService {
                 submission_id,
                 from: from.email,
                 to: params.to,
+                suspicious: super::external_texts_suspicious(names.iter().map(String::as_str)),
                 attachments: super::sanitize_external_list(names),
                 recipients,
             })
