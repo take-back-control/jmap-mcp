@@ -355,6 +355,12 @@ impl Guest {
     fn delegates(&self) -> bool {
         self.answer == Some("delegated")
     }
+
+    /// Whether this guest hands the invitation on to `who`.
+    fn sends(&self, who: &str) -> bool {
+        let to = self.delegated_to.as_deref().unwrap_or_default();
+        self.delegates() && to.split(", ").any(|to| to.eq_ignore_ascii_case(who))
+    }
 }
 
 /// The addresses of a parameter such as `DELEGATED-TO="mailto:a@b.test","mailto:c@d.test"`.
@@ -519,6 +525,11 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
             .iter()
             .any(|guest| guest.answer.is_some() && !guest.delegates());
         guests.retain(|guest| guest.delegates() != answered);
+        // Whoever was sent and sends somebody else in turn: the last in the chain answers.
+        if !answered {
+            let all = guests.clone();
+            guests.retain(|guest| !all.iter().any(|next| guest.sends(&next.who)));
+        }
     }
     let guest = guests
         .pop()
@@ -526,7 +537,11 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     let answer = guest.as_ref().and_then(|guest| guest.answer);
     let (answer_from, delegated_to, instead_of) = guest.map_or((None, None, None), |guest| {
         let delegates = guest.delegates();
-        let sender = event.guests.iter().find(|other| other.delegates());
+        let senders = || event.guests.iter().filter(|other| other.delegates());
+        let sender = senders().find(|other| other.sends(&guest.who)).or_else(|| {
+            let only = senders().next().filter(|_| senders().count() == 1);
+            only.filter(|only| only.delegated_to.is_none())
+        });
         (
             Some(guest.who),
             guest.delegated_to.filter(|_| delegates),
@@ -860,11 +875,20 @@ mod tests {
             Some("mira.das@kanjo.sg".to_owned()),
             Some("c@kanjo.sg".to_owned()),
         );
-        assert_eq!(other(sent), (mira_too, None));
+        assert_eq!(other(sent), (mira_too.clone(), None));
         assert_eq!(other(&comes), (None, c.clone()));
         let unsaid = mira.replace("Declined", "ACCEPTED");
-        assert_eq!(other(&(unsaid + sent)), (None, c));
+        assert_eq!(other(&(unsaid + sent)), (None, c.clone()));
         assert_eq!(other(mira), (None, None));
+        // C was sent by A and sends Mira.
+        let first =
+            "ATTENDEE;PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:C@kanjo.sg\":mailto:a@kanjo.sg\n";
+        let asked = mira.replace("Declined", "NEEDS-ACTION");
+        let chain = format!("{first}{sent}{asked}");
+        assert_eq!(reply("REPLY", &chain), (Some("delegated"), c.clone()));
+        assert_eq!(other(&chain), (mira_too, None));
+        let came = mira.replace("Declined", "ACCEPTED");
+        assert_eq!(other(&format!("{came}{first}{sent}")), (None, c));
         let two = sent.replace("sg\":", "sg\",\"mailto:d@kanjo.sg\":");
         assert_eq!(
             other(&two).0.as_deref(),
