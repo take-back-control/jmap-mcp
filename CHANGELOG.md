@@ -25,7 +25,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ### Changed
 
 - `set_vacation_response` returns the auto-reply that was on before in `replaced` when it puts another in its place. `enabled: false` alone turns it off and keeps text and dates; before, it needed the text and cleared dates that were left out.
-- `suspicious` in searches, in `list_recent_emails` and in `list_emails_since` is there only when it is true. Before, `false` looked as if the whole text had been checked. A search now checks the start of the text too.
+- `suspicious` in searches, in `list_recent_emails`, in `list_emails_since` and in `get_email_headers` is there only when it is true. Before, `false` looked as if the whole text had been checked. A search now checks the start of the text too.
 - Attachments that the sender marked as part of the text, such as a logo, have `is_inline` wherever attachments are listed. A file sent as an attachment never has it, also when it carries a Content-ID.
 - `send_email`, `send_email_with_attachments` and `send_email_with_url_attachment` say in `from` which address the email was sent as.
 - `get_vacation_response` and `replaced` show the subject and the formatted text that another program gave the auto-reply.
