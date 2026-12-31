@@ -20,6 +20,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - `reply_email` and `forward_email` also give the id of the sent email as `email_id`, like the other tools.
 - `forward_email` says to whom it went and which files went along, and `list_recent_emails` shows `cc`.
 
+- A guest's answer to an invitation says who comes instead (`delegated_to`), and in whose place somebody answers (`instead_of`). The mail view shows it.
+
 ### Changed
 
 - `set_vacation_response` returns the auto-reply that was on before in `replaced` when it puts another in its place. `enabled: false` alone turns it off and keeps text and dates; before, it needed the text and cleared dates that were left out.

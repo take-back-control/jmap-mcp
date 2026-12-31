@@ -43,6 +43,12 @@ pub struct Invitation {
     /// Whose answer it is, as the file says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer_from: Option<String>,
+    /// With `delegated`: who is to come instead. That person's answer comes in a mail of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegated_to: Option<String>,
+    /// The guest who sent the one who answers here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<String>,
     /// The mail came from another address than that: an assistant or alias may have sent it, or
     /// somebody who only claims to be this guest.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -325,8 +331,44 @@ struct Event {
     cancelled: bool,
     one_date: bool,
     later_too: bool,
-    /// Each guest with the answer.
-    guests: Vec<(String, Option<&'static str>)>,
+    guests: Vec<Guest>,
+}
+
+#[derive(Debug, Clone)]
+struct Guest {
+    who: String,
+    answer: Option<&'static str>,
+    delegated_to: Option<String>,
+    delegated_from: Option<String>,
+}
+
+impl Guest {
+    fn read(parameters: &str, value: &str) -> Self {
+        Self {
+            who: address(value),
+            answer: answer(parameters),
+            delegated_to: addresses(parameters, "DELEGATED-TO"),
+            delegated_from: addresses(parameters, "DELEGATED-FROM"),
+        }
+    }
+
+    fn delegates(&self) -> bool {
+        self.answer == Some("delegated")
+    }
+}
+
+/// The addresses of a parameter such as `DELEGATED-TO="mailto:a@b.test","mailto:c@d.test"`.
+fn addresses(parameters: &str, wanted: &str) -> Option<String> {
+    let value = parameters.split(';').find_map(|one| {
+        let (name, value) = one.split_once('=')?;
+        name.eq_ignore_ascii_case(wanted).then_some(value)
+    })?;
+    let all: Vec<_> = value
+        .split(',')
+        .map(|one| address(one.trim().trim_matches('"')))
+        .filter(|one| !one.is_empty())
+        .collect();
+    (!all.is_empty()).then(|| all.join(", "))
 }
 
 /// A calendar address without `mailto:`.
@@ -388,7 +430,7 @@ impl Event {
             }
             "STATUS" => self.cancelled = value.trim().eq_ignore_ascii_case("CANCELLED"),
             "ORGANIZER" => self.organizer = Some(address(value)),
-            "ATTENDEE" => self.guests.push((address(value), answer(parameters))),
+            "ATTENDEE" => self.guests.push(Guest::read(parameters, value)),
             _ => {}
         }
     }
@@ -473,16 +515,27 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     // The reply of the one who delegates names both as well, and the other has not answered yet.
     let mut guests = event.guests.clone();
     if guests.len() > 1 {
-        let delegated = |(_, answer): &(String, Option<&str>)| *answer == Some("delegated");
         let answered = guests
             .iter()
-            .any(|guest| guest.1.is_some() && !delegated(guest));
-        guests.retain(|guest| delegated(guest) != answered);
+            .any(|guest| guest.answer.is_some() && !guest.delegates());
+        guests.retain(|guest| guest.delegates() != answered);
     }
-    let (answer_from, answer) = match guests.as_slice() {
-        [(who, answer)] if method.as_deref() == Some("REPLY") => (Some(who.clone()), *answer),
-        _ => (None, None),
-    };
+    let guest = guests
+        .pop()
+        .filter(|_| guests.is_empty() && method.as_deref() == Some("REPLY"));
+    let answer = guest.as_ref().and_then(|guest| guest.answer);
+    let (answer_from, delegated_to, instead_of) = guest.map_or((None, None, None), |guest| {
+        let delegates = guest.delegates();
+        let sender = event.guests.iter().find(|other| other.delegates());
+        (
+            Some(guest.who),
+            guest.delegated_to.filter(|_| delegates),
+            guest
+                .delegated_from
+                .or_else(|| sender.map(|sender| sender.who.clone()))
+                .filter(|_| !delegates),
+        )
+    });
     let mut suspicious = false;
     let mut field = |text: Option<String>| {
         let text = text?;
@@ -495,6 +548,8 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
         method: field(method),
         answer,
         answer_from: field(answer_from),
+        delegated_to: field(delegated_to),
+        instead_of: field(instead_of),
         answer_not_from_sender: false,
         title: field(event.title.clone()),
         start: field(event.start.as_ref().map(|start| start.show(&changes))),
@@ -785,11 +840,36 @@ mod tests {
         let sent = "ATTENDEE;PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:mira.das@kanjo.sg\":mailto:c@kanjo.sg\n";
         let comes = mira.replace("Declined", "ACCEPTED;DELEGATED-FROM=\"mailto:c@kanjo.sg\"");
         let who = Some("mira.das@kanjo.sg".to_owned());
-        assert_eq!(reply("REPLY", &(comes + sent)), (Some("accepted"), who));
+        assert_eq!(
+            reply("REPLY", &(comes.clone() + sent)),
+            (Some("accepted"), who)
+        );
         let who = Some("c@kanjo.sg".to_owned());
         assert_eq!(reply("REPLY", sent), (Some("delegated"), who.clone()));
         let asked = mira.replace("Declined", "NEEDS-ACTION");
         assert_eq!(reply("REPLY", &(asked + sent)), (Some("delegated"), who));
+        let other = |guests: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\nMETHOD:REPLY\nBEGIN:VEVENT\nDTSTART:20270109T080000Z\n\
+                 {guests}END:VEVENT\nEND:VCALENDAR\n"
+            );
+            let read = read(ics.as_bytes()).unwrap().0;
+            (read.delegated_to, read.instead_of)
+        };
+        let (mira_too, c) = (
+            Some("mira.das@kanjo.sg".to_owned()),
+            Some("c@kanjo.sg".to_owned()),
+        );
+        assert_eq!(other(sent), (mira_too, None));
+        assert_eq!(other(&comes), (None, c.clone()));
+        let unsaid = mira.replace("Declined", "ACCEPTED");
+        assert_eq!(other(&(unsaid + sent)), (None, c));
+        assert_eq!(other(mira), (None, None));
+        let two = sent.replace("sg\":", "sg\",\"mailto:d@kanjo.sg\":");
+        assert_eq!(
+            other(&two).0.as_deref(),
+            Some("mira.das@kanjo.sg, d@kanjo.sg")
+        );
         let encoded = mira.replace("mira.das@", "mira%2Bdas@");
         assert_eq!(
             reply("REPLY", &encoded).1.as_deref(),
