@@ -48,6 +48,9 @@ pub struct Recipients {
     pub refused: Vec<RefusedRecipient>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
+    /// Every address was refused.
+    #[serde(skip)]
+    pub nobody: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -363,8 +366,10 @@ impl JmapMcpService {
                     email_obj,
                 )
                 .await?;
-            self.mark_answered(&token.header_value(), &account_id, &answered)
-                .await;
+            if !recipients.nobody {
+                self.mark_answered(&token.header_value(), &account_id, &answered)
+                    .await;
+            }
 
             structured_result(&SendWithAttachmentsResult {
                 email_id,
@@ -477,8 +482,10 @@ impl JmapMcpService {
                 )
                 .await?;
 
-            self.mark_done(&token.header_value(), &account_id, &eid, "$answered")
-                .await;
+            if !recipients.nobody {
+                self.mark_done(&token.header_value(), &account_id, &eid, "$answered")
+                    .await;
+            }
             structured_result(&ReplyEmailResult {
                 email_id: reply_email_id.clone(),
                 reply_email_id,
@@ -627,8 +634,10 @@ impl JmapMcpService {
                 )
                 .await?;
 
-            self.mark_done(&token.header_value(), &account_id, &eid, "$forwarded")
-                .await;
+            if !recipients.nobody {
+                self.mark_done(&token.header_value(), &account_id, &eid, "$forwarded")
+                    .await;
+            }
             structured_result(&ForwardEmailResult {
                 email_id: forward_email_id.clone(),
                 forward_email_id,
@@ -1345,6 +1354,7 @@ fn recipients(status: Option<&serde_json::Map<String, Value>>, email: &Value) ->
                 "The email was sent, but it is not known whether the mail server refused an \
                  address. Do not send it again.",
             ),
+            nobody: false,
         };
     };
     let is_refused = |state: &Value| state["delivered"] == "no";
@@ -1367,9 +1377,10 @@ fn recipients(status: Option<&serde_json::Map<String, Value>>, email: &Value) ->
                 .iter()
                 .any(|(address, state)| is_refused(state) && address.eq_ignore_ascii_case(&wanted))
         });
+    let nobody = nobody_left && !refused.is_empty();
     let note = if refused.is_empty() {
         None
-    } else if nobody_left {
+    } else if nobody {
         Some(
             "The mail server refused every address, so nobody gets this email. Send it again \
              only to a corrected address, or later if the reason starts with 4 (temporary).",
@@ -1381,7 +1392,11 @@ fn recipients(status: Option<&serde_json::Map<String, Value>>, email: &Value) ->
              not to the others.",
         )
     };
-    Recipients { refused, note }
+    Recipients {
+        refused,
+        note,
+        nobody,
+    }
 }
 
 /// The body of a forward, the `Email` list it belongs in and its type. An
@@ -1755,6 +1770,15 @@ mod tests {
 
     /// `submission` is what the server says about the recipients.
     async fn send_with(tool: &str, args: Value, submission: wiremock::ResponseTemplate) -> Value {
+        send_and_ask(tool, args, submission).await.0
+    }
+
+    /// Also what the mail server was asked, as text.
+    async fn send_and_ask(
+        tool: &str,
+        args: Value,
+        submission: wiremock::ResponseTemplate,
+    ) -> (Value, String) {
         use crate::tests::{answer, call_tool, harness_config, mock_jmap};
         use wiremock::ResponseTemplate;
 
@@ -1770,7 +1794,42 @@ mod tests {
         )
         .await;
         answer(&server, "EmailSubmission/get", submission).await;
-        call_tool(harness_config(&server.uri()), tool, args).await
+        let out = call_tool(harness_config(&server.uri()), tool, args).await;
+        let asked = server.received_requests().await.unwrap();
+        let asked = asked
+            .iter()
+            .map(|asked| String::from_utf8_lossy(&asked.body));
+        (out, asked.collect())
+    }
+
+    /// Nobody got the answer, so the email still waits for one.
+    #[tokio::test]
+    async fn an_email_is_not_answered_by_a_reply_that_was_refused_everywhere() {
+        let gone = |address: &str, delivered: &str| {
+            let status = json!({ (address): { "delivered": delivered, "smtpReply": "550 x" } });
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({ "methodResponses": [
+                ["EmailSubmission/get", { "list": [{ "deliveryStatus": status }] }, "r"]
+            ] }))
+        };
+        let reply = json!({ "email_id": "email-1", "reply_to_all": false, "body": "t" });
+        let out = send_with("reply_email", reply.clone(), gone("x@x.test", "yes")).await;
+        let sender = out["result"]["structuredContent"]["to"][0]
+            .as_str()
+            .unwrap();
+        let forward = json!({ "email_id": "email-1", "to": [sender] });
+        let answer = json!({
+            "to": [sender], "subject": "s", "body_text": "t", "in_reply_to": "email-1"
+        });
+        for (tool, args, keyword) in [
+            ("reply_email", reply, "keywords/$answered"),
+            ("forward_email", forward, "keywords/$forwarded"),
+            ("send_email", answer, "keywords/$answered"),
+        ] {
+            for (delivered, marked) in [("queued", true), ("no", false)] {
+                let (out, asked) = send_and_ask(tool, args.clone(), gone(sender, delivered)).await;
+                assert_eq!(asked.contains(keyword), marked, "{tool} {delivered}: {out}");
+            }
+        }
     }
 
     fn sending_calls() -> [(&'static str, Value); 3] {

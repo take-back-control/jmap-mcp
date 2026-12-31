@@ -1801,8 +1801,10 @@ impl JmapMcpService {
                     email_obj,
                 )
                 .await?;
-            self.mark_answered(&token.header_value(), &account_id, &answered)
-                .await;
+            if !recipients.nobody {
+                self.mark_answered(&token.header_value(), &account_id, &answered)
+                    .await;
+            }
 
             structured_result(&SendEmailResult {
                 email_id,
