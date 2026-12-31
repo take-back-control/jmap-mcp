@@ -333,7 +333,25 @@ struct Event {
 fn address(value: &str) -> String {
     let value = value.trim();
     let scheme = value.get(..7).filter(|s| s.eq_ignore_ascii_case("mailto:"));
-    value[scheme.map_or(0, str::len)..].to_owned()
+    scheme.map_or_else(
+        || value.to_owned(),
+        |scheme| percent_decoded(&value[scheme.len()..]),
+    )
+}
+
+/// `mira%2Bwork@kanjo.sg` is a valid way to write a `mailto:` address.
+fn percent_decoded(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let code = tail
+            .get(..2)
+            .filter(|hex| *first == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
 }
 
 fn answer(parameters: &str) -> Option<&'static str> {
@@ -452,9 +470,14 @@ fn read(calendar: &[u8]) -> Option<(Invitation, bool)> {
     let main = events.iter().position(|event| !event.one_date).unwrap_or(0);
     let event = events.get(main)?;
     // A reply names only the one who answers, and the guest who sends that person instead.
+    // The reply of the one who delegates names both as well, and the other has not answered yet.
     let mut guests = event.guests.clone();
     if guests.len() > 1 {
-        guests.retain(|(_, answer)| *answer != Some("delegated"));
+        let delegated = |(_, answer): &(String, Option<&str>)| *answer == Some("delegated");
+        let answered = guests
+            .iter()
+            .any(|guest| guest.1.is_some() && !delegated(guest));
+        guests.retain(|guest| delegated(guest) != answered);
     }
     let (answer_from, answer) = match guests.as_slice() {
         [(who, answer)] if method.as_deref() == Some("REPLY") => (Some(who.clone()), *answer),
@@ -764,7 +787,14 @@ mod tests {
         let who = Some("mira.das@kanjo.sg".to_owned());
         assert_eq!(reply("REPLY", &(comes + sent)), (Some("accepted"), who));
         let who = Some("c@kanjo.sg".to_owned());
-        assert_eq!(reply("REPLY", sent), (Some("delegated"), who));
+        assert_eq!(reply("REPLY", sent), (Some("delegated"), who.clone()));
+        let asked = mira.replace("Declined", "NEEDS-ACTION");
+        assert_eq!(reply("REPLY", &(asked + sent)), (Some("delegated"), who));
+        let encoded = mira.replace("mira.das@", "mira%2Bdas@");
+        assert_eq!(
+            reply("REPLY", &encoded).1.as_deref(),
+            Some("mira+das@kanjo.sg")
+        );
     }
 
     #[test]
