@@ -381,7 +381,7 @@ impl JmapMcpService {
 
     /// Send a plain-text email with a single attachment fetched from a URL.
     #[tool(
-        description = "Send a plain-text email with one attachment fetched from a public HTTPS URL, and file the copy in Sent.",
+        description = "Send a plain-text email with one attachment fetched from a public HTTPS URL, such as the link of another server to a document, and file the copy in Sent.",
         annotations(
             title = "Send email with URL attachment",
             read_only_hint = false,

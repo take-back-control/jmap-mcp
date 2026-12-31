@@ -1425,7 +1425,7 @@ mod tests {
             ),
             (
                 "get_emails",
-                serde_json::json!({ "ids": ["email-1"] }),
+                serde_json::json!({ "email_ids": ["email-1"] }),
                 "/emails/0",
             ),
             (
@@ -1624,7 +1624,7 @@ mod tests {
             ),
             (
                 "get_emails",
-                serde_json::json!({ "ids": ["email-1"] }),
+                serde_json::json!({ "email_ids": ["email-1"] }),
                 "/emails/0",
             ),
             (
@@ -1744,7 +1744,10 @@ mod tests {
                 "list_attachments",
                 serde_json::json!({ "email_id": "email-1" }),
             ),
-            ("get_emails", serde_json::json!({ "ids": ["email-1"] })),
+            (
+                "get_emails",
+                serde_json::json!({ "email_ids": ["email-1"] }),
+            ),
         ] {
             let out = call_tool(harness_config(&stalwart.uri()), tool, args).await;
             let content = &out["result"]["structuredContent"];

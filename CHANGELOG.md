@@ -6,6 +6,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Before you upgrade
 
+- `get_emails` takes `email_ids`, like the other tools. Before, it was `ids`.
 - `search_emails` returns its list as `emails`, like the other tools. Before, it was `results`.
 - `preview` and `snippet` come without the `<email:message>` marker, like subjects. `untrusted_content` and `suspicious` stay. A preview has at most 160 characters.
 

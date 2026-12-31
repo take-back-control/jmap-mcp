@@ -50,7 +50,7 @@ returned as an error, never as a fallback.
 
 | argument | required | meaning |
 | --- | --- | --- |
-| `ids` | yes | 1–100 Email ids; duplicates are fetched once |
+| `email_ids` | yes | 1–100 Email ids; duplicates are fetched once |
 | `max_body_bytes` | no | per-message text cap, `1024`–`262144` (default `32768`); all together have at most 256 KiB |
 
 It returns, per message, the envelope (with `reply_to`, where
@@ -60,7 +60,7 @@ attachment metadata. A calendar file has `invitation` with its title, time,
 place and organizer; up to three small ones per message are read. An email with only an HTML part is converted to text; when
 its markup is longer than the cap, a second `Email/get` fetches up to 256 KiB of
 it. No HTML body; `read_email` still returns that. Results keep
-the order of `ids`; ids the server does not have are listed in `not_found`.
+the order of `email_ids`; ids the server does not have are listed in `not_found`.
 
 A typical morning: one `list_emails_since` call with the stored `since_state`
 (or `received_after` = 24 hours ago on the first run), then one `get_emails`

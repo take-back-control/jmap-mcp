@@ -688,7 +688,7 @@ fn changes_result(
 pub struct GetEmailsParams {
     /// 1 to 100 ids; results keep their order.
     #[schemars(length(min = 1, max = 100))]
-    pub ids: Vec<String>,
+    pub email_ids: Vec<String>,
     /// Cap per plain-text body in bytes, 1024 to 262144, default 32768. A cut body has
     /// `body_truncated: true`; `read_email` returns more. All bodies together have at most 256 KiB.
     #[schemars(range(min = 1024, max = 262_144))]
@@ -734,15 +734,18 @@ struct GetRequest {
 
 impl GetRequest {
     fn new(params: &GetEmailsParams) -> Result<Self, ErrorData> {
-        if params.ids.is_empty() {
-            return Err(ErrorData::invalid_params("ids: must not be empty", None));
+        if params.email_ids.is_empty() {
+            return Err(ErrorData::invalid_params(
+                "email_ids: must not be empty",
+                None,
+            ));
         }
         let mut seen = std::collections::HashSet::new();
-        let mut ids = Vec::with_capacity(params.ids.len());
-        for id in &params.ids {
+        let mut ids = Vec::with_capacity(params.email_ids.len());
+        for id in &params.email_ids {
             if id.trim().is_empty() {
                 return Err(ErrorData::invalid_params(
-                    "ids: an id must not be empty",
+                    "email_ids: an id must not be empty",
                     None,
                 ));
             }
@@ -752,11 +755,11 @@ impl GetRequest {
         }
         // Counted after de-duplication would let 10 000 copies of one id
         // through; counted before, as the caller wrote it.
-        if params.ids.len() > MAX_GET_EMAILS {
+        if params.email_ids.len() > MAX_GET_EMAILS {
             return Err(ErrorData::invalid_params(
                 format!(
-                    "ids: {} given, at most {MAX_GET_EMAILS} per call",
-                    params.ids.len()
+                    "email_ids: {} given, at most {MAX_GET_EMAILS} per call",
+                    params.email_ids.len()
                 ),
                 None,
             ));
@@ -1104,7 +1107,7 @@ mod tests {
     fn unknown_arguments_are_refused() {
         assert!(serde_json::from_value::<ListEmailsSinceParams>(json!({ "filter": {} })).is_err());
         assert!(
-            serde_json::from_value::<GetEmailsParams>(json!({ "ids": ["a"], "html": true }))
+            serde_json::from_value::<GetEmailsParams>(json!({ "email_ids": ["a"], "html": true }))
                 .is_err()
         );
     }
@@ -1140,7 +1143,7 @@ mod tests {
     #[test]
     fn get_ids_are_bounded_deduplicated_and_ordered() {
         let p = |ids: Vec<String>| GetEmailsParams {
-            ids,
+            email_ids: ids,
             max_body_bytes: None,
         };
         assert!(GetRequest::new(&p(vec![])).is_err());
@@ -1156,7 +1159,7 @@ mod tests {
     #[test]
     fn body_cap_bounds_are_enforced() {
         let p = |b: u32| GetEmailsParams {
-            ids: vec!["a".into()],
+            email_ids: vec!["a".into()],
             max_body_bytes: Some(b),
         };
         assert!(GetRequest::new(&p(1023)).is_err());

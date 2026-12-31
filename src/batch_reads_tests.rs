@@ -341,10 +341,14 @@ async fn both_tools_are_advertised_read_only_with_their_bounds() {
     let limit = &list["inputSchema"]["properties"]["limit"];
     assert_eq!(limit["minimum"], 1, "{list}");
     assert_eq!(limit["maximum"], 200, "{list}");
-    let ids = &get["inputSchema"]["properties"]["ids"];
+    let ids = &get["inputSchema"]["properties"]["email_ids"];
     assert_eq!(ids["minItems"], 1, "{get}");
     assert_eq!(ids["maxItems"], 100, "{get}");
-    assert_eq!(get["inputSchema"]["required"], json!(["ids"]), "{get}");
+    assert_eq!(
+        get["inputSchema"]["required"],
+        json!(["email_ids"]),
+        "{get}"
+    );
 }
 
 /// 250 messages in a day are two list calls of one JMAP request each, newest
@@ -579,7 +583,7 @@ async fn get_emails_reads_many_messages_in_one_request() {
     let out = call_tool(
         harness_config(&stalwart.uri()),
         "get_emails",
-        json!({ "ids": ["e-0007", "e-0002", "gone", "e-0007"] }),
+        json!({ "email_ids": ["e-0007", "e-0002", "gone", "e-0007"] }),
     )
     .await;
     let res = ok(&out);
@@ -609,7 +613,7 @@ async fn get_emails_reports_a_body_cut_by_the_server() {
     let out = call_tool(
         harness_config(&stalwart.uri()),
         "get_emails",
-        json!({ "ids": ["e-0000"], "max_body_bytes": 1024 }),
+        json!({ "email_ids": ["e-0000"], "max_body_bytes": 1024 }),
     )
     .await;
     let res = ok(&out);
@@ -635,7 +639,7 @@ async fn get_emails_caps_the_text_of_an_html_email_not_its_markup() {
     let out = call_tool(
         harness_config(&stalwart.uri()),
         "get_emails",
-        json!({ "ids": ["e-0000", "e-0001", "e-0002"], "max_body_bytes": 1024 }),
+        json!({ "email_ids": ["e-0000", "e-0001", "e-0002"], "max_body_bytes": 1024 }),
     )
     .await;
     let emails = &ok(&out)["emails"];
@@ -659,7 +663,7 @@ async fn get_emails_refuses_more_than_100_ids_before_the_backend_is_asked() {
     let out = call_tool(
         harness_config(&stalwart.uri()),
         "get_emails",
-        json!({ "ids": many }),
+        json!({ "email_ids": many }),
     )
     .await;
     assert_ne!(out["result"]["isError"].as_bool(), Some(false), "{out}");
