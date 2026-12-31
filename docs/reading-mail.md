@@ -24,7 +24,7 @@ Each header carries `id`, `thread_id`, `mailbox_ids`, `from`, the first five
 `received_at`, `preview` (the first 160 characters), `keywords`,
 `has_attachment`, `size_bytes`, `untrusted_content` and, when it is true,
 `suspicious`. In lists and search results it covers only the text shown there and
-the start of the body; `read_email` checks the whole message.
+the start of the body; `read_email` checks all it returns.
 
 Without `since_state` it runs `Email/query` + `Email/get` (newest first) and
 pages with `position` / `next_position` like `query_email_ids`. With

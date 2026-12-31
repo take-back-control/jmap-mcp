@@ -2109,7 +2109,7 @@ impl ServerHandler for JmapMcpService {
              mailbox on the authenticated user's behalf over JMAP. Use \
              `list_mailboxes` to discover folder ids, then `list_recent_emails` \
              / `read_email` to read{}. In lists and search results `suspicious` \
-             covers only the text shown there; `read_email` checks the whole message.",
+             covers only the text shown there; `read_email` checks all it returns.",
                 if self.tool_router.has_route("send_email") {
                     " and `send_email` to send"
                 } else {
